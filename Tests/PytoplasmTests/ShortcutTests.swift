@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import NotebookKit
 @testable import Pytoplasm
@@ -188,6 +189,39 @@ final class ShortcutTests: XCTestCase {
         defer { board.releaseGlobally() }
         XCTAssertTrue(view.text.writeSelection(to: board, types: [.string]))
         XCTAssertEqual(board.string(forType: .string), "\ta\n0\tx")
+    }
+
+    /// In Dark Mode the lines and the band are lighter than the page, not darker, or the grid disappears into it.
+    func testATableIsLightOnADarkPage() throws {
+        let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        func brightness(_ color: NSColor) -> CGFloat {
+            var out: CGFloat = 0
+            dark.performAsCurrentDrawingAppearance { out = color.usingColorSpace(.sRGB)?.brightnessComponent ?? 0 }
+            return out
+        }
+        // As when something was drawn in light first, such as a printed page, before the window is dark.
+        NSAppearance(named: .aqua)!.performAsCurrentDrawingAppearance {
+            _ = Theme.tableLineNS.cgColor
+            _ = Theme.tableBandNS.cgColor
+            _ = Theme.tableLineNS.usingColorSpace(.sRGB)
+        }
+        XCTAssertGreaterThan(brightness(Theme.tableLineNS), 0.5, "The lines")
+        XCTAssertGreaterThan(brightness(Theme.tableBandNS), 0.5, "The band")
+        // As SwiftUI draws them, around a table and in a Markdown one: by the color scheme, not the drawing appearance.
+        var environment = EnvironmentValues()
+        environment.colorScheme = .dark
+        for (name, color) in [("lines", Theme.tableLine), ("band", Color(nsColor: Theme.tableBandNS))] {
+            let resolved = color.resolve(in: environment)
+            XCTAssertGreaterThan(min(resolved.red, resolved.green, resolved.blue), 0.5, "The \(name) in SwiftUI")
+        }
+
+        let view = TableTextView()
+        view.appearance = dark
+        view.show(try XCTUnwrap(HTMLTable("<table><tr><th>a</th></tr><tr><td>1</td></tr></table>")), zoom: 1)
+        for (name, color) in [("lines", view.grid.strokeColor), ("band", view.band.backgroundColor)] {
+            let rgb = try XCTUnwrap(color.flatMap(NSColor.init(cgColor:))?.usingColorSpace(.sRGB), name)
+            XCTAssertGreaterThan(rgb.brightnessComponent, 0.5, "The \(name) of a table from the kernel")
+        }
     }
 
     /// Like a spreadsheet: a line between every two rows and every two columns.

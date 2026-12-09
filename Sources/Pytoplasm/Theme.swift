@@ -42,13 +42,18 @@ enum Theme {
     static let line = Color.primary.opacity(0.08)
     /// The code theme's keyword color, the one `def` is in.
     static let sql = Color(nsColor: color(.keyword))
+    /// White over a dark page, black over a light one. Not `labelColor.withAlphaComponent`: that keeps the
+    /// first appearance it is drawn in, so after anything light, such as a printed page, it stays black in Dark Mode.
+    static func ink(_ alpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { NSColor(white: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0, alpha: alpha) }
+    }
     /// Around a table and between its rows and columns, as in a spreadsheet: clear enough to read the grid by.
-    static let tableLineNS = NSColor.labelColor.withAlphaComponent(0.18)
+    static let tableLineNS = ink(0.18)
     static let tableLine = Color(nsColor: tableLineNS)
     /// The corners of a table: nearly square, as a spreadsheet's are.
     static let tableRadius: CGFloat = 4
     /// Behind the names of a table's columns.
-    static let tableBandNS = NSColor.labelColor.withAlphaComponent(0.05)
+    static let tableBandNS = ink(0.05)
     @MainActor static func code(_ zoom: CGFloat) -> NSFont { CodeFont.shared.fonts(13 * zoom).regular }
     @MainActor static func boldCode(_ zoom: CGFloat) -> NSFont { CodeFont.shared.fonts(13 * zoom).bold }
     /// Marks bold output, as not every font has a bold one to tell it by.

@@ -150,10 +150,39 @@ private struct TableOutput: View {
     var body: some View {
         ScrollView(.horizontal) {
             TableText(table: table, zoom: zoom, marks: marks, finder: finder, click: click)
-            .clipShape(.rect(cornerRadius: 8 * zoom))
-            .overlay(RoundedRectangle(cornerRadius: 8 * zoom).strokeBorder(Theme.tableLine))
+            .clipShape(.rect(cornerRadius: Theme.tableRadius * zoom))
+            .overlay(RoundedRectangle(cornerRadius: Theme.tableRadius * zoom).strokeBorder(Theme.tableLine))
         }
         .scrollIndicators(.automatic)
+    }
+}
+
+/// The columns of a Markdown table that hold only numbers under their names.
+func markdownNumeric(_ rows: [[String]]) -> [Bool] {
+    (0..<(rows.map(\.count).max() ?? 0)).map { column in
+        let items = rows.dropFirst().compactMap { column < $0.count && !$0[column].isEmpty ? $0[column] : nil }
+        return !items.isEmpty && items.allSatisfy(TableTextView.isNumber)
+    }
+}
+
+/// How high the row that names a Markdown table's columns is.
+private struct HeadingHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+/// Around a Markdown table: the outline of a table from the kernel, and its band behind the names of the columns.
+private struct TableFrame<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var heading: CGFloat = 0
+    @Environment(\.zoom) private var zoom
+
+    var body: some View {
+        content
+            .onPreferenceChange(HeadingHeight.self) { heading = $0 }
+            .background(alignment: .top) { Color(nsColor: Theme.tableBandNS).frame(height: heading) }
+            .clipShape(.rect(cornerRadius: Theme.tableRadius * zoom))
+            .overlay(RoundedRectangle(cornerRadius: Theme.tableRadius * zoom).strokeBorder(Theme.tableLine))
     }
 }
 
@@ -215,18 +244,31 @@ struct MarkdownView: View {
                 .background(Theme.fill, in: .rect(cornerRadius: 8 * zoom))
         case .table(let rows):
             let first = firstParts(rows.map(\.count))
-            Grid(alignment: .leading, horizontalSpacing: 20 * zoom, verticalSpacing: 6 * zoom) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { column, text in
-                            inline(text, part + first[index] + column, size: 13, bold: index == 0).fontWeight(index == 0 ? .semibold : .regular)
+            let numeric = markdownNumeric(rows)
+            // As a table from the kernel: a band behind the names, lines between rows and columns, numbers ending together.
+            TableFrame {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        if index > 0 {
+                            Rectangle().fill(Theme.tableLine).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                        }
+                        GridRow {
+                            ForEach(Array(row.enumerated()), id: \.offset) { column, text in
+                                // A column of its own between two columns, as high as the row.
+                                if column > 0 {
+                                    Rectangle().fill(Theme.tableLine).frame(width: 1).gridCellUnsizedAxes(.vertical)
+                                }
+                                inline(text, part + first[index] + column, size: 13, bold: index == 0).fontWeight(index == 0 ? .semibold : .regular)
+                                    .padding(.horizontal, TableTextView.padding * zoom)
+                                    .padding(.vertical, 6 * zoom)
+                                    .background { if index == 0 { GeometryReader { Color.clear.preference(key: HeadingHeight.self, value: $0.size.height) } } }
+                                    .gridColumnAlignment(column < numeric.count && numeric[column] ? .trailing : .leading)
+                            }
                         }
                     }
                 }
+                .font(.system(size: 13 * zoom))
             }
-            .font(.system(size: 13 * zoom))
-            .padding(10 * zoom)
-            .overlay(RoundedRectangle(cornerRadius: 8 * zoom).strokeBorder(Theme.line))
         case .rule:
             Divider()
         case .math(let latex):

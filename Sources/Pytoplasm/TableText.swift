@@ -49,6 +49,14 @@ final class TableTextView: NSView {
     private var zoom: CGFloat = 0
     /// The lines between rows and between columns.
     let grid = CAShapeLayer()
+    /// Behind the names of the columns.
+    let band = CALayer()
+    /// Where each column ends.
+    private(set) var edges: [CGFloat] = []
+    /// The columns of numbers, which end at the same place. Other columns start at the same place.
+    private(set) var numeric: [Bool] = []
+    /// Between the text of a column and its edges, before zoom.
+    static let padding: CGFloat = 12
 
     init() {
         super.init(frame: .zero)
@@ -78,26 +86,43 @@ final class TableTextView: NSView {
         let regular = NSFont.monospacedDigitSystemFont(ofSize: 12 * zoom, weight: .regular)
         // The names of columns and rows are in the font of code.
         let bold = CodeFont.shared.semibold(12 * zoom)
-        let padding = 10 * zoom
+        let padding = Self.padding * zoom
         let line = ceil(max(regular.ascender - regular.descender + regular.leading, bold.ascender - bold.descender + bold.leading))
-        let row = line + 10 * zoom
+        let row = line + 12 * zoom
         let above = ((row - line) / 2).rounded()
+
+        // The rows at the top that only name the columns. Not all of them, or there would be nothing to name.
+        var headings = new.shownRows.prefix { $0.allSatisfy(\.header) }.count
+        if headings == new.shownRows.count { headings = 0 }
 
         let measure = [false: Ruler(regular), true: Ruler(bold)]
         var widths: [CGFloat] = []
-        for items in new.shownRows {
+        // Whether a column has anything under its names, and whether all of that is numbers.
+        var filled: [Bool] = [], numbers: [Bool] = []
+        for (index, items) in new.shownRows.enumerated() {
             for (column, item) in items.enumerated() {
                 let width = measure[item.header]!.width(item.text)
-                if column == widths.count { widths.append(width) } else { widths[column] = max(widths[column], width) }
+                if column == widths.count {
+                    widths.append(width)
+                    filled.append(false)
+                    numbers.append(true)
+                } else {
+                    widths[column] = max(widths[column], width)
+                }
+                guard index >= headings, !item.text.isEmpty else { continue }
+                filled[column] = true
+                if numbers[column], !Self.isNumber(item.text) { numbers[column] = false }
             }
         }
+        numeric = zip(filled, numbers).map { $0 && $1 }
         var tabs: [NSTextTab] = []
         var x: CGFloat = 0
-        var edges: [CGFloat] = []
-        for width in widths {
+        edges = []
+        for (index, width) in widths.enumerated() {
             let column = ceil(width) + padding * 2
-            // In the middle of its column.
-            tabs.append(NSTextTab(textAlignment: .center, location: x + column / 2))
+            // Numbers end at the same place, so that their digits line up. Other text starts at the same place.
+            tabs.append(numeric[index] ? NSTextTab(textAlignment: .right, location: x + column - padding)
+                        : NSTextTab(textAlignment: .left, location: x + padding))
             x += column
             edges.append(x)
         }
@@ -113,18 +138,37 @@ final class TableTextView: NSView {
         let string = NSMutableAttributedString(string: new.shownText, attributes: [
             .font: regular, .foregroundColor: NSColor.labelColor, .paragraphStyle: style,
         ])
+        // Where the rows under the names start in the text.
+        let all = new.shownText as NSString
+        var body = 0
+        for _ in 0..<headings {
+            let end = all.range(of: "\n", range: NSRange(location: body, length: all.length - body))
+            body = end.location == NSNotFound ? all.length : NSMaxRange(end)
+        }
         string.beginEditing()
-        for range in new.headers { string.addAttribute(.font, value: bold, range: range) }
+        for range in new.headers {
+            string.addAttribute(.font, value: bold, range: range)
+            // The names of rows are quieter than those of columns, which have the band behind them.
+            if range.location >= body { string.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range) }
+        }
         string.endEditing()
         size = CGSize(width: x, height: row * CGFloat(new.shownRows.count))
         text.replaceText(with: string)
         text.frame = NSRect(x: 0, y: above, width: size.width, height: size.height - above)
-        layOutGrid(row: row, rows: new.shownRows.count, edges: edges.dropLast())
+        layOutGrid(row: row, rows: new.shownRows.count, headings: headings)
         invalidateIntrinsicContentSize()
     }
 
-    /// A line under each row but the last, and one after each column but the last.
-    private func layOutGrid(row: CGFloat, rows: Int, edges: some Sequence<CGFloat>) {
+    /// A number as a table shows one, such as `1,234.5`, `-3`, `12%` or `NaN`.
+    static func isNumber(_ text: String) -> Bool {
+        var text = Substring(text)
+        if text.hasSuffix("%") { text = text.dropLast() }
+        return Double(text.contains(",") ? text.replacingOccurrences(of: ",", with: "") : String(text)) != nil
+    }
+
+    /// As in a spreadsheet: a line under each row but the last, one after each column but the last,
+    /// and a band behind the names of the columns.
+    private func layOutGrid(row: CGFloat, rows: Int, headings: Int) {
         let path = CGMutablePath()
         // On the middle of a point, so that a line is one point wide and sharp.
         for index in 1..<max(rows, 1) {
@@ -132,7 +176,7 @@ final class TableTextView: NSView {
             path.move(to: CGPoint(x: 0, y: y))
             path.addLine(to: CGPoint(x: size.width, y: y))
         }
-        for edge in edges {
+        for edge in edges.dropLast() {
             path.move(to: CGPoint(x: edge.rounded() - 0.5, y: 0))
             path.addLine(to: CGPoint(x: edge.rounded() - 0.5, y: size.height))
         }
@@ -142,9 +186,12 @@ final class TableTextView: NSView {
             grid.fillColor = nil
             grid.lineWidth = 1
             layer?.addSublayer(grid)
+            // Under the text.
+            layer?.insertSublayer(band, at: 0)
         }
         grid.frame = CGRect(origin: .zero, size: size)
         grid.path = path
+        band.frame = CGRect(x: 0, y: 0, width: size.width, height: (row * CGFloat(headings)).rounded())
         CATransaction.commit()
         colorGrid()
     }
@@ -154,6 +201,7 @@ final class TableTextView: NSView {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             grid.strokeColor = Theme.tableLineNS.cgColor
+            band.backgroundColor = Theme.tableBandNS.cgColor
             CATransaction.commit()
         }
     }

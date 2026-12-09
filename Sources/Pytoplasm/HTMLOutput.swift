@@ -47,9 +47,13 @@ struct HTMLOutput: View {
         :root { color-scheme: light dark; }
         html, body { margin: 0; padding: 0; background: transparent; }
         body { font: 14px -apple-system, system-ui, sans-serif; line-height: 1.45; overflow-x: auto; overflow-y: hidden; }
-        table { border-collapse: collapse; }
-        th, td { padding: 4px 8px; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); text-align: right; }
-        thead th { border-bottom-color: color-mix(in srgb, currentColor 35%, transparent); }
+        table { --line: color-mix(in srgb, currentColor 18%, transparent); border-collapse: separate; border-spacing: 0;
+                border: 1px solid var(--line); border-radius: 4px; overflow: hidden; font-size: 12px; font-variant-numeric: tabular-nums; }
+        th, td { padding: 6px 12px; border: 0; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: right; }
+        thead th { background: color-mix(in srgb, currentColor 5%, transparent); }
+        tbody th { color: color-mix(in srgb, currentColor 60%, transparent); }
+        table > :last-child > tr:last-child > * { border-bottom: 0; }
+        tr > :last-child { border-right: 0; }
         pre, code { font: 12.5px ui-monospace, monospace; }
         img, svg, canvas { max-width: 100%; }
         a { color: -apple-system-control-accent; }

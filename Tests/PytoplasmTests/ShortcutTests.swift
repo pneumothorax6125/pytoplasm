@@ -190,6 +190,7 @@ final class ShortcutTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "\ta\n0\tx")
     }
 
+    /// Like a spreadsheet: a line between every two rows and every two columns.
     func testATableHasLinesBetweenItsRowsAndColumns() throws {
         let view = TableTextView()
         let rows = (0..<4).map { "<tr><td>\($0)</td><td>x</td><td>y</td></tr>" }.joined()
@@ -200,8 +201,47 @@ final class ShortcutTests: XCTestCase {
         }
         XCTAssertEqual(starts.filter { $0.x == 0 }.count, 3, "Under each row but the last")
         XCTAssertEqual(starts.filter { $0.y == 0 }.count, 2, "After each column but the last")
+        for (start, edge) in zip(starts.filter { $0.y == 0 }, view.edges) {
+            XCTAssertEqual(start.x, edge.rounded() - 0.5, "On the edge of its column")
+        }
         XCTAssertTrue(starts.allSatisfy { $0.x < view.size.width && $0.y < view.size.height })
         XCTAssertNotNil(view.grid.strokeColor)
+        XCTAssertEqual(view.band.frame.height, 0, "No names of columns, no band")
+    }
+
+    func testAMarkdownTableKnowsItsColumnsOfNumbers() {
+        XCTAssertEqual(markdownNumeric([["name", "price", "note"], ["Notebook", "4.5", ""], ["Mug", "1,234.99"]]), [false, true, false])
+        XCTAssertEqual(markdownNumeric([["only", "names"]]), [false, false])
+    }
+
+    /// The names of the columns have a band behind them, numbers end together and other text starts together.
+    func testATableLinesItsColumnsUp() throws {
+        let html = "<table><thead><tr><th></th><th>name</th><th>price</th></tr></thead><tbody>"
+            + "<tr><th>0</th><td>Notebook</td><td>4.5</td></tr><tr><th>1</th><td>Coffee Mug</td><td>1,234.99</td></tr></tbody></table>"
+        for zoom in [1, 1.75] as [CGFloat] {
+            let view = TableTextView()
+            view.show(try XCTUnwrap(HTMLTable(html)), zoom: zoom)
+            XCTAssertEqual(view.numeric, [true, false, true])
+            XCTAssertEqual(view.band.frame, CGRect(x: 0, y: 0, width: view.size.width, height: (view.size.height / 3).rounded()))
+            XCTAssertNotNil(view.band.backgroundColor)
+            let text = view.text.string as NSString
+            let padding = TableTextView.padding * zoom
+            for item in ["name", "Notebook", "Coffee Mug"] {
+                let frame = try XCTUnwrap(view.text.frame(of: text.range(of: item)))
+                XCTAssertEqual(frame.minX, view.edges[0] + padding, accuracy: 1, "\(item) at zoom \(zoom)")
+            }
+            for item in ["price", "4.5", "1,234.99"] {
+                let frame = try XCTUnwrap(view.text.frame(of: text.range(of: item)))
+                XCTAssertEqual(frame.maxX, view.edges[2] - padding, accuracy: 1, "\(item) at zoom \(zoom)")
+            }
+            // The names of rows are quieter than those of columns.
+            let storage = try XCTUnwrap(view.text.textStorage)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "name").location, effectiveRange: nil) as? NSColor, .labelColor)
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: text.range(of: "\n\t0").location + 2, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
+        }
+        for (text, number) in [("4.5", true), ("-3", true), ("1,234.5", true), ("12%", true), ("NaN", true), ("Desk Lamp", false), ("2024-01-05", false)] {
+            XCTAssertEqual(TableTextView.isNumber(text), number, text)
+        }
     }
 
     /// The stripes and lines are drawn by the height of a row, so the text has to be laid out by the same.
@@ -229,17 +269,14 @@ final class ShortcutTests: XCTestCase {
             for (index, middle) in middles.enumerated() {
                 XCTAssertEqual(middle, row * (CGFloat(index) + 0.5), accuracy: 0.6, "The text of row \(index) at zoom \(zoom)")
             }
-            // And in the middle of its column.
-            var edge: CGFloat = 0
-            try XCTUnwrap(view.grid.path).applyWithBlock { element in
-                if element.pointee.type == .moveToPoint, element.pointee.points[0].y == 0 { edge = element.pointee.points[0].x }
-            }
-            XCTAssertGreaterThan(edge, 0)
+            // And inside its column: a number at the end of it, other text at the start.
+            let edge = try XCTUnwrap(view.edges.first)
+            let padding = TableTextView.padding * zoom
             let text = view.text.string as NSString
             let number = try XCTUnwrap(view.text.frame(of: text.range(of: "0")))
-            XCTAssertEqual(number.midX, edge / 2, accuracy: 1, "At zoom \(zoom)")
+            XCTAssertEqual(number.maxX, edge - padding, accuracy: 1, "At zoom \(zoom)")
             let words = try XCTUnwrap(view.text.frame(of: text.range(of: "Parable of the Sower")))
-            XCTAssertEqual(words.midX, (edge + view.size.width) / 2, accuracy: 1, "At zoom \(zoom)")
+            XCTAssertEqual(words.minX, edge + padding, accuracy: 1, "At zoom \(zoom)")
         }
     }
 

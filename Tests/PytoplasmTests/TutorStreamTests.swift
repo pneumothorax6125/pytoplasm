@@ -1,0 +1,244 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import NotebookKit
+@testable import Pytoplasm
+
+/// An answer that arrives in pieces must be shown whole while it arrives, in a box as tall as its text,
+/// with its question scrolled to the top of the panel.
+@MainActor
+final class TutorStreamTests: XCTestCase {
+    /// Claude Code that says what the test lets it say, when it lets it.
+    final class Stream: ClaudeProcess, @unchecked Sendable {
+        let lines: AsyncThrowingStream<String, Error>
+        let complaint = ""
+        private let out: AsyncThrowingStream<String, Error>.Continuation
+        private(set) var questions = 0
+
+        init() { (lines, out) = AsyncThrowingStream.makeStream() }
+
+        func send(_ line: String) { if line.contains(#""type":"user""#) { questions += 1 } }
+        func end(now: Bool) { out.finish() }
+        func say(_ line: String) { out.yield(line) }
+
+        static func event(_ json: JSON) -> String {
+            ClaudeCode.text(.dict(["type": .string("stream_event"), "event": json, "parent_tool_use_id": .null]))
+        }
+        static func block(_ type: String) -> String {
+            event(.dict(["type": .string("content_block_start"), "content_block": .dict(["type": .string(type), "name": .string("")])]))
+        }
+        static func text(_ piece: String) -> String {
+            event(.dict(["type": .string("content_block_delta"), "delta": .dict(["type": .string("text_delta"), "text": .string(piece)])]))
+        }
+        static func result(_ text: String) -> String {
+            ClaudeCode.text(.dict(["type": .string("result"), "subtype": .string("success"), "is_error": .bool(false),
+                                   "result": .string(text), "stop_reason": .string("end_turn")]))
+        }
+        static func failure(_ error: String) -> String {
+            ClaudeCode.text(.dict(["type": .string("result"), "subtype": .string("error_during_execution"), "is_error": .bool(true), "errors": .array([.string(error)])]))
+        }
+        static let begins = [#"{"type":"system","subtype":"init","session_id":"s"}"#, block("thinking"), block("text")]
+    }
+
+    private var folder: URL!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("pytoplasm-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+
+    private func all<T: NSView>(_ view: NSView, _ type: T.Type) -> [T] { (view as? T).map { [$0] } ?? view.subviews.flatMap { all($0, type) } }
+
+    private func settle(_ window: NSWindow, _ times: Int = 10) async throws {
+        for _ in 0..<times {
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private static func answer(_ count: Int, _ word: String) -> String {
+        (1...count).map { "Paragraph \($0) says that the \(word) stops when `i` reaches the end of the list, so the last item is never read." }
+            .joined(separator: "\n\n") + "\n\nThe end."
+    }
+
+    /// What is wrong with the box of the last answer: shorter than its text, or its text laid out for another width.
+    private func cut(_ box: TutorTextBox) -> String? {
+        let text = box.text, width = text.frame.width
+        guard width > 0, let container = text.textContainer else { return nil }
+        if abs(container.size.width - width) > 0.5 { return "laid out \(container.size.width) wide in a view \(width) wide" }
+        let needed = text.height(forWidth: width)
+        return box.bounds.height + 1 < needed ? "box \(box.bounds.height) high for \(needed)" : nil
+    }
+
+    /// How far below the top of the panel the question is.
+    private func fromTop(_ box: TutorTextBox, _ window: NSWindow) -> CGFloat { window.contentLayoutRect.maxY - box.convert(NSPoint.zero, to: nil).y }
+
+    private func ask(_ question: String, _ window: NSWindow) async throws {
+        window.makeFirstResponder(try XCTUnwrap(all(window.contentView!, NSTextField.self).first { $0.isEditable }))
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        field.insertText(question, replacementRange: field.selectedRange())
+        try await settle(window, 2)
+        field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    }
+
+    private func stream(_ answer: String, to claude: Stream, _ window: NSWindow, check: () -> Void) async throws {
+        Stream.begins.forEach(claude.say)
+        var rest = Substring(answer), size = 7
+        while !rest.isEmpty {
+            claude.say(Stream.text(String(rest.prefix(size))))
+            rest = rest.dropFirst(size)
+            size = size % 97 + 13
+            try await settle(window, 1)
+            check()
+        }
+        claude.say(Stream.result(answer))
+    }
+
+    func testStreamedAnswerIsShownWholeWithItsQuestionAtTheTop() async throws {
+        let claude = Stream()
+        let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+        defer { window.contentView = nil }
+        try await settle(window)
+
+        // A long answer first, so that the next question starts low in the panel.
+        try await ask("What is a loop?", window)
+        try await settle(window, 3)
+        try await stream(Self.answer(12, "for loop"), to: claude, window) {}
+        try await settle(window, 100)
+        XCTAssertFalse(notebook.tutor.isBusy)
+
+        try await ask("Why does the loop stop early?", window)
+        try await settle(window, 3)
+        var cuts: [String] = []
+        try await stream(Self.answer(30, "while loop"), to: claude, window) {
+            if let box = all(window.contentView!, TutorTextBox.self).last, let cut = cut(box) { cuts.append(cut) }
+        }
+        try await settle(window, 150)
+        XCTAssertFalse(notebook.tutor.isBusy)
+        XCTAssertEqual(cuts, [], "\(cuts.count) of the steps were cut")
+
+        let box = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last)
+        XCTAssertTrue(box.text.string.hasSuffix("The end.\n"), "shown: …\(box.text.string.suffix(40))")
+        XCTAssertNil(cut(box))
+        XCTAssertLessThan(fromTop(box, window), 80, "the question is not at the top of the panel")
+    }
+
+    /// After a short answer or a long one, and with a pause before the first word, an asked question goes to the top and stays there.
+    func testQuestionGoesToTheTopAfterAnyAnswer() async throws {
+        var misses: [String] = []
+        for (before, after, pause) in [(1, 1, 0), (3, 1, 0), (3, 30, 0), (12, 2, 0), (12, 30, 40), (1, 30, 40), (40, 30, 0)] {
+            let claude = Stream()
+            let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+            try await settle(window)
+            try await ask("What is a loop?", window)
+            try await settle(window, 3)
+            try await stream(Self.answer(before, "for loop"), to: claude, window) {}
+            try await settle(window, 100)
+
+            try await ask("Why does the loop stop early?", window)
+            try await settle(window, pause + 3)
+            var steps = 0, worst: CGFloat = 0
+            try await stream(Self.answer(after, "while loop"), to: claude, window) {
+                steps += 1
+                // Once the scroll has had its time.
+                if steps > 40, let box = all(window.contentView!, TutorTextBox.self).last { worst = max(worst, fromTop(box, window)) }
+            }
+            try await settle(window, 100)
+            if let box = all(window.contentView!, TutorTextBox.self).last { worst = max(worst, fromTop(box, window)) }
+            if worst > 80 { misses.append("after \(before), answering \(after), pause \(pause): \(worst) from the top") }
+            window.contentView = nil
+        }
+        XCTAssertEqual(misses, [])
+    }
+
+    /// Asked after scrolling up to read, with code along, or at once while the last answer is still being let out.
+    func testQuestionGoesToTheTopHoweverItIsAsked() async throws {
+        var misses: [String] = []
+        for way in ["scrolled up", "with code", "at once"] {
+            let claude = Stream()
+            let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+            try await settle(window)
+            try await ask("What is a loop?", window)
+            try await settle(window, 3)
+            try await stream(Self.answer(20, "for loop"), to: claude, window) {}
+            try await settle(window, way == "at once" ? 1 : 100)
+            if way == "scrolled up", let scroll = all(window.contentView!, TutorTextBox.self).last?.enclosingScrollView {
+                for _ in 0..<10 {
+                    let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 300, wheel2: 0, wheel3: 0))
+                    scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+                    try await settle(window, 3)
+                }
+            }
+            if way == "with code" { notebook.tutor.begin("for i in range(10):\n    print(i)\n    total += i") }
+            try await settle(window, 5)
+            try await ask("Why does the loop stop early?", window)
+            try await settle(window, 3)
+            var steps = 0, worst: CGFloat = 0
+            try await stream(Self.answer(10, "while loop"), to: claude, window) {
+                steps += 1
+                if steps > 40, let box = all(window.contentView!, TutorTextBox.self).last { worst = max(worst, fromTop(box, window)) }
+            }
+            try await settle(window, 100)
+            if let box = all(window.contentView!, TutorTextBox.self).last { worst = max(worst, fromTop(box, window)) }
+            // At the top it is 44 below the panel's top, under its header. With code along, the code is above the question.
+            if worst > (way == "with code" ? 200 : 60) { misses.append("\(way): \(worst) from the top") }
+            window.contentView = nil
+        }
+        XCTAssertEqual(misses, [])
+    }
+
+    /// A question asked again is brought back to the top, also when they had scrolled away from it.
+    func testTriedAgainQuestionGoesToTheTop() async throws {
+        let claude = Stream()
+        let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+        defer { window.contentView = nil }
+        try await settle(window)
+
+        try await ask("What is a loop?", window)
+        try await settle(window, 3)
+        try await stream(Self.answer(12, "for loop"), to: claude, window) {}
+        try await settle(window, 100)
+
+        try await ask("Why does the loop stop early?", window)
+        try await settle(window, 3)
+        claude.say(Stream.failure("Overloaded"))
+        try await settle(window, 60)
+        XCTAssertEqual(notebook.tutor.exchanges.last?.problem, "Overloaded")
+
+        // Back up to the first answer.
+        let scroll = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last?.enclosingScrollView)
+        for _ in 0..<10 {
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 300, wheel2: 0, wheel3: 0))
+            scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+            try await settle(window, 3)
+        }
+        try await settle(window, 30)
+        let before = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last)
+        XCTAssertGreaterThan(fromTop(before, window), 300, "the question was not scrolled away from")
+
+        // What Try Again does.
+        notebook.tutor.retry(in: notebook)
+        try await settle(window, 3)
+        XCTAssertTrue(notebook.tutor.isBusy)
+        try await stream(Self.answer(8, "while loop"), to: claude, window) {}
+        try await settle(window, 150)
+
+        let box = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last)
+        XCTAssertTrue(box.text.string.hasSuffix("The end.\n"))
+        XCTAssertLessThan(fromTop(box, window), 80, "the question asked again is not at the top of the panel")
+    }
+}

@@ -193,6 +193,34 @@ final class RichOutputViewTests: XCTestCase {
         XCTAssertTrue("New".hasPrefix(live.text))
     }
 
+    /// The rest of an answer that comes after the pacer caught up with the first part, as in the middle of a word.
+    func testPacerGoesOnWithWhatComesAfterItCaughtUp() async throws {
+        let pacer = AnswerPacer(), clock = ContinuousClock()
+        let first = "Sounds good — no changes made. If you want a simpler ph"
+        let full = first + "rasing later, just ask."
+        pacer.start("", streaming: true)
+        pacer.follow(first)
+        var start = clock.now
+        while pacer.text != first, clock.now - start < .seconds(2) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(pacer.text, first)
+        pacer.follow(full)
+        start = clock.now
+        while pacer.text != full, clock.now - start < .seconds(2) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(pacer.text, full)
+    }
+
+    /// SwiftUI can tell of the whole answer before the view that shows it appears with the part it was made with.
+    /// Starting with that part must not take back what was followed already, or the rest never comes.
+    func testPacerIsNotSetBackByAStartWithLess() async throws {
+        let pacer = AnswerPacer(), clock = ContinuousClock()
+        let first = "That's a good edit — the", full = first + " comment is accurate now."
+        pacer.follow(full)
+        pacer.start(first, streaming: true)
+        let start = clock.now
+        while pacer.text != full, clock.now - start < .seconds(2) { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(pacer.text, full)
+    }
+
     func testEditorLines() {
         let text = "a = 1\n\nb = 2\nc"
         XCTAssertEqual(CellTextView.line(at: 0, in: text), 1)

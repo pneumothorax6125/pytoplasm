@@ -68,7 +68,7 @@ struct ExchangeView: View {
             TutorText(question: exchange.question, answer: pacer.text, zoom: zoom, family: CodeFont.shared.family)
                 // An answer that is there already, as from the file, is shown whole. One that arrives is let out evenly.
                 .onAppear { pacer.start(exchange.answer, streaming: waiting && !settled) }
-                .onChange(of: exchange.answer) { pacer.follow(exchange.answer) }
+                .onChange(of: exchange.answer) { _, answer in pacer.follow(answer) }
                 .onChange(of: settled) { if settled { pacer.finish() } }
                 // Its box grows at once. Animated, as when the activity row goes, it would lag behind the text and cut it off.
                 .transaction { $0.animation = nil }
@@ -115,6 +115,8 @@ final class AnswerPacer {
     static let tick: Duration = .milliseconds(30)
 
     func start(_ answer: String, streaming: Bool) {
+        // SwiftUI can tell of more of the answer before the view appears with what it was made with: keep the more.
+        let answer = target.hasPrefix(answer) ? target : answer
         target = answer
         if !streaming { show(answer) }
         follow(answer)

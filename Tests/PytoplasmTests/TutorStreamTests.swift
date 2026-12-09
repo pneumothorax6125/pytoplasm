@@ -96,6 +96,31 @@ final class TutorStreamTests: XCTestCase {
         claude.say(Stream.result(answer))
     }
 
+    /// The end of a short answer comes after what came before was all shown, in the middle of a word.
+    func testTheLastPieceOfAnAnswerIsShown() async throws {
+        let claude = Stream()
+        let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+        defer { window.contentView = nil }
+        try await settle(window)
+        try await ask("Never mind, I will not note this.", window)
+        try await settle(window, 3)
+        let first = "Sounds good — no changes made. If you want a simpler ph", full = first + "rasing later, just ask."
+        Stream.begins.forEach(claude.say)
+        claude.say(Stream.text(first))
+        for _ in 0..<50 { window.layoutIfNeeded(); window.displayIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+        let box = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last)
+        XCTAssertTrue(box.text.string.hasSuffix("simpler ph\n"), "shown: …\(box.text.string.suffix(30))")
+        claude.say(Stream.text("rasing later, just ask."))
+        claude.say(Stream.result(full))
+        for _ in 0..<50 { window.layoutIfNeeded(); window.displayIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(notebook.tutor.isBusy)
+        XCTAssertTrue(box.text.string.hasSuffix("just ask.\n"), "shown: …\(box.text.string.suffix(30))")
+        XCTAssertFalse(box.text.needsDisplay, "drawn since")
+    }
+
     func testStreamedAnswerIsShownWholeWithItsQuestionAtTheTop() async throws {
         let claude = Stream()
         let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })

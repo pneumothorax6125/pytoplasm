@@ -1,10 +1,8 @@
-<p align="center"><img src="docs/icon.png" width="128" height="128" alt="Pytoplasm's app icon"></p>
+![Pytoplasm's icon and name beside a notebook open in the app](docs/banner.png)
 
 # Pytoplasm
 
 A native Mac app for Jupyter notebooks, with a tutor built in.
-
-![Pytoplasm with the tutor beside a notebook, explaining the cause of a ValueError in the cell next to it](docs/screenshots/tutor.png)
 
 I'm trying to learn Python, SQL and the math behind machine learning and data science, mostly
 through online courses and lots of practice. All of it happens in Jupyter notebooks. Notebooks
@@ -40,6 +38,8 @@ The tutor brings that terminal back-and-forth inside the app. It runs on the Cla
 installed on your Mac, and it sees the notebook you're in. It answers your questions in a panel
 beside the notebook, and it can write cells for you or make whole practice notebooks on the topic
 you're struggling with.
+
+![Pytoplasm with the tutor beside a notebook, explaining the cause of a ValueError in the cell next to it](docs/screenshots/tutor.png)
 
 ## Getting started
 

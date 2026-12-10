@@ -15,7 +15,9 @@ let package = Package(
         // Notebooks, kernels and the tutor. pytoplasm-tutor is a Claude Code plugin: the tutor's skills.
         .target(name: "NotebookKit", dependencies: ["ShellCore"], resources: [.copy("pytoplasm-tutor")]),
         // The app.
-        .executableTarget(name: "Pytoplasm", dependencies: ["NotebookKit", "ShellCore", "SwiftMath"]),
+        // LibraryLogos: the logos of the libraries a notebook imports, shown in its toolbar.
+        .executableTarget(name: "Pytoplasm", dependencies: ["NotebookKit", "ShellCore", "SwiftMath"],
+                          resources: [.copy("LibraryLogos")]),
         .testTarget(name: "NotebookKitTests", dependencies: ["NotebookKit", "ShellCore"]),
         .testTarget(name: "PytoplasmTests", dependencies: ["Pytoplasm", "NotebookKit"]),
     ],

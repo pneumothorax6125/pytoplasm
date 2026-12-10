@@ -14,9 +14,13 @@ cp -R "$BIN/SwiftMath_SwiftMath.bundle" "$APP/Contents/Resources/"
 # The tutor's skills, a Claude Code plugin.
 cp -R "$BIN/Pytoplasm_NotebookKit.bundle" "$APP/Contents/Resources/"
 test -f "$APP/Contents/Resources/Pytoplasm_NotebookKit.bundle/Contents/Resources/pytoplasm-tutor/.claude-plugin/plugin.json"
-xcrun actool Resources/Assets.xcassets Resources/AppIcon.icon --compile "$APP/Contents/Resources" --platform macosx \
-    --minimum-deployment-target 27.0 --accent-color AccentColor --app-icon AppIcon \
-    --output-partial-info-plist build/assets.plist > /dev/null
+# The logos of the libraries a notebook imports.
+cp -R "$BIN/Pytoplasm_Pytoplasm.bundle" "$APP/Contents/Resources/"
+test -f "$APP/Contents/Resources/Pytoplasm_Pytoplasm.bundle/Contents/Resources/LibraryLogos/numpy.svg"
+# Absolute paths: actool can resolve relative ones in the folder of another project it compiled for before.
+xcrun actool "$PWD/Resources/Assets.xcassets" "$PWD/Resources/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" \
+    --platform macosx --minimum-deployment-target 27.0 --accent-color AccentColor --app-icon AppIcon \
+    --output-partial-info-plist "$PWD/build/assets.plist" > /dev/null
 test -f "$APP/Contents/Resources/Assets.car"
 test -f "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'

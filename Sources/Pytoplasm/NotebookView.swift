@@ -305,7 +305,22 @@ enum KernelState {
     }
 }
 
-/// The glass controls in the middle of the window toolbar.
+/// The logos of the libraries the notebook imports. A new one comes after the others, so none moves.
+private struct ImportedLibraries: View {
+    let notebook: Notebook
+    @State private var shown: [Library] = []
+
+    private var imported: [Library] {
+        Library.imported(by: notebook.cells.filter { $0.kind == .code }.map(\.source))
+    }
+
+    var body: some View {
+        LibraryLogos(libraries: shown)
+            .onChange(of: imported, initial: true) { _, now in shown = Library.arrange(shown, now: now) }
+    }
+}
+
+/// The glass controls in the middle of the window toolbar, after the logos of the imported libraries.
 private struct RunBar: View {
     let notebook: Notebook
 
@@ -314,6 +329,13 @@ private struct RunBar: View {
             // The first help in a toolbar item becomes the tooltip of the whole item, over every button in it.
             Text(verbatim: " ").help("").accessibilityHidden(true)
             controls
+        }
+        // Left of Run, as the system's title has no room beside it. Laid over, growing to the left,
+        // so that the controls stay where they are however many there are.
+        .overlay(alignment: .leading) {
+            ImportedLibraries(notebook: notebook)
+                .fixedSize()
+                .alignmentGuide(.leading) { $0.width + 16 }
         }
     }
 

@@ -153,6 +153,73 @@ final class TutorStreamTests: XCTestCase {
         XCTAssertLessThan(fromTop(box, window), 80, "the question is not at the top of the panel")
     }
 
+    /// An answer with every kind of block, in pieces of any size and with a tool used in the middle,
+    /// is shown whole in a box as tall as its text, while it arrives and after.
+    func testRichAnswerIsNeverCut() async throws {
+        let rich = """
+        ## Why the loop stops
+
+        The loop reads `items[i]` while **i** is less than the length:
+
+        - first, it checks the condition
+        - then it reads the item, and adds one to $i$
+
+        ```python
+        for i in range(len(items) - 1):
+            print(items[i])
+        ```
+
+        | Step | i | Read |
+        |------|---|------|
+        | 1 | 0 | yes |
+        | 2 | 1 | yes |
+        | 3 | 2 | no |
+
+        > The last index is $n - 1$, so the range must reach it.
+
+        $$\\sum_{i=0}^{n-1} 1 = n$$
+
+        So change the range to `range(len(items))`, and every item is read. The end.
+        """
+        var cuts: [String] = []
+        for (size, step, pauseAt) in [(3, 5, 200), (40, 61, 120), (400, 1, 0), (9, 29, 330), (rich.count, 1, 0)] {
+            let claude = Stream()
+            let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+            try await settle(window)
+            try await ask("Why does my loop skip the last item?", window)
+            try await settle(window, 3)
+            Stream.begins.forEach(claude.say)
+            var rest = Substring(rich), sent = 0, size = size, paused = false
+            while !rest.isEmpty {
+                // A tool in the middle, then a new block of text.
+                if !paused, pauseAt > 0, sent >= pauseAt {
+                    paused = true
+                    claude.say(Stream.block("tool_use"))
+                    try await settle(window, 3)
+                    claude.say(Stream.block("text"))
+                }
+                let piece = String(rest.prefix(size))
+                claude.say(Stream.text(piece))
+                rest = rest.dropFirst(size)
+                sent += piece.count
+                size = size % 97 + step
+                try await settle(window, 1)
+                if let box = all(window.contentView!, TutorTextBox.self).last, let cut = cut(box) { cuts.append("\(size)/\(step): \(cut)") }
+            }
+            claude.say(Stream.result(rich))
+            for _ in 0..<80 { window.layoutIfNeeded(); window.displayIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(notebook.tutor.isBusy)
+            let box = try XCTUnwrap(all(window.contentView!, TutorTextBox.self).last)
+            XCTAssertTrue(box.text.string.hasSuffix("The end.\n"), "pieces of \(size): shown …\(box.text.string.suffix(40))")
+            if let cut = cut(box) { cuts.append("pieces of \(size), at the end: \(cut)") }
+            window.contentView = nil
+        }
+        XCTAssertEqual(cuts, [], "\(cuts.count) cuts")
+    }
+
     /// After a short answer or a long one, and with a pause before the first word, an asked question goes to the top and stays there.
     func testQuestionGoesToTheTopAfterAnyAnswer() async throws {
         var misses: [String] = []

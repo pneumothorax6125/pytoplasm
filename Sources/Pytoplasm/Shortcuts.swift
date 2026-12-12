@@ -12,6 +12,14 @@ enum CellActions {
     }
 }
 
+/// Menu keys chosen apart from the ones macOS gives every app.
+enum MenuKeys {
+    /// Not Option-Command-T, which is View > Show Toolbar.
+    static let tutor = KeyboardShortcut("t", modifiers: [.command, .control])
+    /// Not Shift-Command-/, which is Help's search. Also left to commenting code where the slash needs Shift.
+    static let keyboardShortcuts = KeyboardShortcut("/", modifiers: [.command, .option])
+}
+
 /// Help > Keyboard Shortcuts: the keys of the notebook, most of which are single letters and so cannot be in the menus.
 struct ShortcutsView: View {
     static let windowID = "shortcuts"
@@ -37,6 +45,7 @@ struct ShortcutsView: View {
             ("⇧ ↑  ⇧ ↓", "Select several cells"),
             ("⇧ K  ⇧ J", "Select several cells"),
             ("⇧ Click", "Select every cell up to the clicked one"),
+            ("←  →", "Fold the section the cell is in, or show it again"),
             ("⌘ A", "Select all cells"),
             ("Return", "Edit the selected cell"),
             ("Esc", "Stop editing"),
@@ -74,7 +83,7 @@ struct ShortcutsView: View {
             ("⇧ ⌘ U", "Step out"),
         ]),
         Group(title: "View", rows: [
-            ("⌥ ⌘ T", "Show or hide the tutor"),
+            ("⌃ ⌘ T", "Show or hide the tutor"),
             ("⇧ ⌘ A", "Ask the tutor about the cell"),
             ("⌥ ⌘ P", "Page view"),
             ("⌘ +  ⌘ −  ⌘ 0", "Zoom in, zoom out, actual size"),
@@ -92,8 +101,8 @@ struct ShortcutsView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text(row.keys).font(.system(size: 12, weight: .medium, design: .rounded)).monospacedDigit()
                                     .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Theme.fill, in: .rect(cornerRadius: 5))
-                                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line) }
+                                    .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.chip))
+                                    .overlay { RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(Theme.line) }
                                     .fixedSize()
                                 Text(row.what).font(.system(size: 13)).foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)

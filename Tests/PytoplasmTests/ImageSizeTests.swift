@@ -33,4 +33,19 @@ final class ImageSizeTests: XCTestCase {
         guard case .image(_, let width) = output.shown else { return XCTFail("not an image") }
         XCTAssertEqual(width, 100)
     }
+
+    /// A notebook opens with many plots: they are decoded away from the main thread, and only their pixels are kept.
+    func testPlotsDecodeOffTheMainThread() async throws {
+        let png = try png()
+        nonisolated(unsafe) var onMain: Bool?
+        decodingImage = { onMain = Thread.isMainThread }
+        defer { decodingImage = nil }
+        let loaded = await OutputPicture.load(png.base64EncodedString(), base64: true, width: 100)
+        let picture = try XCTUnwrap(loaded)
+        XCTAssertEqual(onMain, false)
+        XCTAssertEqual(picture.image.size, CGSize(width: 100, height: 50))
+        XCTAssertEqual(picture.kind, "png")
+        XCTAssertFalse(Mirror(reflecting: picture).children.contains { $0.value is Data }, "the file is not kept beside the pixels")
+        XCTAssertEqual(picture.image.representations.first?.pixelsWide, 200)
+    }
 }

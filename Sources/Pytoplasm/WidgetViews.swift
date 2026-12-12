@@ -84,10 +84,12 @@ struct WidgetView: View {
         case "SelectionSliderModel", "SelectionRangeSliderModel":
             let options = labels(model)
             labeled(model) {
+                let at = model["index"]?.int ?? 0
                 Slider(value: Binding { Double(max(0, model["index"]?.int ?? model["index"]?.array?.first?.int ?? 0)) } set: {
                     store.set(model.id, ["index": .int(Int($0.rounded()))])
                 }, in: 0...Double(max(1, options.count - 1)), step: 1).frame(width: 220 * zoom)
-                let at = model["index"]?.int ?? 0
+                .accessibilityLabel(model.label)
+                .accessibilityValue(options.indices.contains(at) ? options[at] : "")
                 Text(verbatim: options.indices.contains(at) ? options[at] : "").monospacedDigit()
             }
         case "IntProgressModel", "FloatProgressModel":
@@ -96,29 +98,20 @@ struct WidgetView: View {
                 ProgressView(value: min(max((model["value"]?.double ?? 0) - low, 0), max(high - low, 1e-9)), total: max(high - low, 1e-9))
                     .frame(width: 220 * zoom)
                     .tint(barColor(model))
+                    .accessibilityLabel(model.label)
             }
         case "TextModel", "PasswordModel", "ComboboxModel":
             labeled(model) {
-                Group {
-                    if model.name == "PasswordModel" {
-                        SecureField(model["placeholder"]?.string ?? "", text: string(model, "value"))
-                    } else {
-                        TextField(model["placeholder"]?.string ?? "", text: string(model, "value"))
-                            .onSubmit { store.event(model.id, "submit") }
-                    }
+                WidgetTextField(model: model, text: string(model, "value"), secure: model.name == "PasswordModel") {
+                    store.event(model.id, "submit")
                 }
-                .textFieldStyle(.roundedBorder).frame(width: 260 * zoom)
             }
         case "TextareaModel":
-            labeled(model) {
-                TextEditor(text: string(model, "value")).font(.system(size: 13 * zoom))
-                    .frame(width: 320 * zoom, height: CGFloat(max(2, model["rows"]?.int ?? 4)) * 18 * zoom)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line))
-            }
+            labeled(model) { WidgetTextArea(model: model, text: string(model, "value")) }
         case "IntTextModel", "FloatTextModel", "BoundedIntTextModel", "BoundedFloatTextModel":
             WidgetNumberField(model: model, store: store, integer: model.name.contains("Int")).modifier(Labeled(model: model))
         case "CheckboxModel":
-            labeled(model) { Toggle("", isOn: bool(model)).labelsHidden().toggleStyle(.checkbox) }
+            labeled(model) { Toggle(model.label, isOn: bool(model)).labelsHidden().toggleStyle(.checkbox) }
         case "ToggleButtonModel":
             Toggle(isOn: bool(model)) {
                 Label(model["description"]?.string ?? "", systemImage: symbol(model["icon"]?.string) ?? "")
@@ -144,11 +137,13 @@ struct WidgetView: View {
             }
             .help(model["tooltip"]?.string ?? "")
             .tint(buttonColor(model["button_style"]?.string))
-            .buttonStyle(.bordered)
+            // A control, so glass, as the app's other buttons; not AppKit's grey slab.
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
         case "DropdownModel":
             let options = labels(model)
             labeled(model) {
-                Picker("", selection: index(model)) {
+                Picker(model.label, selection: index(model)) {
                     if model["index"]?.int == nil { Text("").tag(-1) }
                     ForEach(Array(options.enumerated()), id: \.offset) { Text(verbatim: $1).tag($0) }
                 }
@@ -157,7 +152,7 @@ struct WidgetView: View {
         case "RadioButtonsModel":
             let options = labels(model)
             labeled(model) {
-                Picker("", selection: index(model)) {
+                Picker(model.label, selection: index(model)) {
                     ForEach(Array(options.enumerated()), id: \.offset) { Text(verbatim: $1).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.radioGroup)
@@ -165,7 +160,7 @@ struct WidgetView: View {
         case "ToggleButtonsModel":
             let options = labels(model)
             labeled(model) {
-                Picker("", selection: index(model)) {
+                Picker(model.label, selection: index(model)) {
                     ForEach(Array(options.enumerated()), id: \.offset) { Text(verbatim: $1).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented).fixedSize()
@@ -174,7 +169,7 @@ struct WidgetView: View {
             WidgetList(model: model, store: store, multiple: model.name == "SelectMultipleModel").modifier(Labeled(model: model))
         case "ColorPickerModel":
             labeled(model) {
-                ColorPicker("", selection: Binding {
+                ColorPicker(model.label, selection: Binding {
                     Color(nsColor: NSColor(hex: model["value"]?.string ?? "") ?? .black)
                 } set: {
                     store.set(model.id, ["value": .string(NSColor($0).hex)])
@@ -299,6 +294,7 @@ private struct WidgetSlider: View {
                 }
             }
             .frame(width: 220 * zoom)
+            .accessibilityLabel(model.label)
             if model["readout"]?.bool ?? true {
                 Text(verbatim: readout(value(dragged ?? position), step: step)).monospacedDigit()
                     .frame(minWidth: 40 * zoom, alignment: .leading)
@@ -329,7 +325,9 @@ private struct WidgetRange: View {
         }
         return HStack(spacing: 8 * zoom) {
             Slider(value: Binding { lower } set: { send($0, upper) }, in: low...high).frame(width: 140 * zoom)
+                .accessibilityLabel("\(model.label), lower end")
             Slider(value: Binding { upper } set: { send(lower, $0) }, in: low...high).frame(width: 140 * zoom)
+                .accessibilityLabel("\(model.label), upper end")
             Text(verbatim: integer ? "\(Int(lower)) – \(Int(upper))" : "\(lower.formatted()) – \(upper.formatted())").monospacedDigit()
         }
     }
@@ -350,8 +348,12 @@ private struct WidgetNumberField: View {
 
     var body: some View {
         TextField("", text: $text)
-            .textFieldStyle(.roundedBorder).frame(width: 120 * zoom).monospacedDigit()
+            .monospacedDigit()
+            .accessibilityLabel(model.label)
             .focused($focused)
+            .padding(.horizontal, 7 * zoom).padding(.vertical, 4 * zoom)
+            .modifier(FieldWell(focused: focused))
+            .frame(width: 120 * zoom)
             .onAppear { text = shown }
             .onChange(of: shown) { if !focused { text = shown } }
             .onSubmit(commit)
@@ -384,7 +386,52 @@ private struct WidgetList: View {
             }
         }) { Text(verbatim: $1) }
         .frame(width: 220 * zoom, height: CGFloat(min(max(model["rows"]?.int ?? options.count, 2), 8)) * 24 * zoom)
-        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.line))
+        .clipShape(.rect(cornerRadius: Theme.Radius.well))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.well).strokeBorder(Theme.line))
+        .accessibilityLabel(model.label)
+    }
+}
+
+/// A text widget's field, as a well like the app's other fields.
+private struct WidgetTextField: View {
+    let model: WidgetModel
+    @Binding var text: String
+    let secure: Bool
+    let submit: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.zoom) private var zoom
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField(model["placeholder"]?.string ?? "", text: $text)
+            } else {
+                TextField(model["placeholder"]?.string ?? "", text: $text).onSubmit(submit)
+            }
+        }
+        .focused($focused)
+        .accessibilityLabel(model.label)
+        .padding(.horizontal, 7 * zoom).padding(.vertical, 4 * zoom)
+        .modifier(FieldWell(focused: focused))
+        .frame(width: 260 * zoom)
+    }
+}
+
+/// A text area widget, as a well like the app's other fields.
+private struct WidgetTextArea: View {
+    let model: WidgetModel
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.zoom) private var zoom
+
+    var body: some View {
+        TextEditor(text: $text).font(.system(size: 13 * zoom))
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .accessibilityLabel(model.label)
+            .padding(4 * zoom)
+            .modifier(FieldWell(focused: focused))
+            .frame(width: 320 * zoom, height: CGFloat(max(2, model["rows"]?.int ?? 4)) * 18 * zoom)
     }
 }
 
@@ -422,6 +469,11 @@ private struct WidgetTabs<Child: View>: View {
             }
         }
     }
+}
+
+private extension WidgetModel {
+    /// What `description` says: shown beside the control, and its name to VoiceOver.
+    var label: String { self["description"]?.string ?? "" }
 }
 
 extension NSColor {

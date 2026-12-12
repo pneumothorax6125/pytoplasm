@@ -231,6 +231,31 @@ enum Library: String, CaseIterable {
     }
 }
 
+/// The libraries a notebook's cells import. Each cell's are kept with its source,
+/// so that a typed letter reads that cell again and not the whole notebook.
+@MainActor final class ImportScanner {
+    private var known: [UUID: (source: String, libraries: [Library])] = [:]
+    /// How many cells it has read, for the tests.
+    private(set) var scans = 0
+
+    func libraries(in cells: [(UUID, String)]) -> [Library] {
+        var found: [Library] = [], now: [UUID: (source: String, libraries: [Library])] = [:]
+        for (id, source) in cells {
+            let entry: (source: String, libraries: [Library])
+            if let old = known[id], old.source == source {
+                entry = old
+            } else {
+                entry = (source, Library.imported(by: [source]))
+                scans += 1
+            }
+            now[id] = entry
+            for library in entry.libraries where !found.contains(library) { found.append(library) }
+        }
+        known = now
+        return found
+    }
+}
+
 /// The logos of the libraries the notebook imports, which appear as their imports are written.
 struct LibraryLogos: View {
     let libraries: [Library]

@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import NotebookKit
 @testable import Pytoplasm
 
 @MainActor
@@ -53,6 +54,23 @@ final class TutorTextTests: XCTestCase {
             XCTAssertTrue(copied.contains(part), part)
         }
         XCTAssertEqual(pasteboard.types?.contains(.rtf), false)
+    }
+
+    /// An answer that arrives is parsed from its last finished block on, and what is not all of it stays out of the shared cache.
+    func testAnArrivingAnswerIsParsedOnceAndNotCached() {
+        let long = (1...100).map { "Step \($0) has *some* words.\n\n```python\nx = \($0)\n\ny = x\n```\n\n- item \($0)\n" }.joined(separator: "\n")
+        let view = TutorTextView.make()
+        let before = MarkdownBlock.parsedLength
+        var cached = 0
+        for end in stride(from: 0, through: long.utf8.count, by: 20) {
+            let shown = String(long.utf8.prefix(end))!
+            view.show(question: "Where does it go?", answer: shown, zoom: 1.08, family: "a")
+            if MarkdownBlock.isCached(shown) { cached += 1 }
+        }
+        view.show(question: "Where does it go?", answer: long, zoom: 1.08, family: "a")
+        XCTAssertEqual(cached, 0)
+        XCTAssertLessThan(MarkdownBlock.parsedLength - before, 10 * long.utf8.count)
+        XCTAssertEqual(view.textStorage?.string, text(long).textStorage?.string)
     }
 
     func testSelectionStaysWhileTheAnswerArrives() {

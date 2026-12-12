@@ -1,5 +1,6 @@
 import ShellCore
 import SwiftUI
+import WebKit
 import XCTest
 @testable import NotebookKit
 @testable import Pytoplasm
@@ -10,6 +11,7 @@ final class OutputTests: XCTestCase {
     private var folder: URL!
     private var notebook: Notebook!
     private var window: NSWindow!
+    private var zoom: Zoom!
     private let clock = ContinuousClock()
 
     override func setUp() async throws {
@@ -28,7 +30,8 @@ final class OutputTests: XCTestCase {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800), styleMask: [.titled], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         let defaults = UserDefaults(suiteName: folder.lastPathComponent)!
-        window.contentView = NSHostingView(rootView: NotebookView(notebook: notebook, zoom: Zoom(defaults: defaults)).defaultAppStorage(defaults))
+        zoom = Zoom(defaults: defaults)
+        window.contentView = NSHostingView(rootView: NotebookView(notebook: notebook, zoom: zoom).defaultAppStorage(defaults))
         window.contentView!.layoutSubtreeIfNeeded()
     }
 
@@ -130,7 +133,11 @@ final class OutputTests: XCTestCase {
         XCTAssertNotNil(views[0].text.textLayoutManager, "must stay on TextKit 2")
         // Saving does not depend on what was shown.
         XCTAssertEqual(notebook.cells[0].outputs.count, 1)
-        XCTAssertEqual(notebook.cells[0].outputs[0]["text"]?.array?.count, 30_001)
+        // Its start and its end, with what is left out between.
+        let saved = notebook.cells[0].outputs[0]["text"]?.array?.compactMap(\.string) ?? []
+        XCTAssertEqual(saved.first, "start\n")
+        XCTAssertEqual(saved.last, "line 29999 of some ordinary length\n")
+        XCTAssertTrue(saved.contains { $0.contains("lines not kept") })
     }
 
     func testOneBurstIsOneUpdate() async throws {
@@ -229,6 +236,64 @@ final class OutputTests: XCTestCase {
         XCTAssertLessThan(long.height(forWidth: 600), 40)
     }
 
+    /// A pinch scales output as it is drawn. It is styled for the new size once, where the pinch comes to rest.
+    func testPinchStylesOutputOnlyWhereItComesToRest() async throws {
+        try open(cells: 2)
+        let cell = notebook.cells[0]
+        func display(_ html: String) -> KernelClient.Event {
+            .output(.dict(["output_type": .string("display_data"), "data": .dict(["text/html": .string(html)])]))
+        }
+        cell.apply(stream("printed\n"))
+        cell.apply(display("<table><tr><th>a</th></tr><tr><td>1</td></tr></table>"))
+        cell.apply(display("<div style=\"height: 40px\">page</div>"))
+        try await settle()
+        func all<T: NSView>(_ type: T.Type, in view: NSView) -> [T] { ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { all(type, in: $0) } }
+        func sizes() throws -> [CGFloat] {
+            let stream = try XCTUnwrap(views.first?.text.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+            let table = try XCTUnwrap(all(TableTextView.self, in: window.contentView!).first?.text.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+            let page = try XCTUnwrap(all(WKWebView.self, in: window.contentView!).first)
+            return [stream.pointSize, table.pointSize, page.pageZoom]
+        }
+        let before = try sizes()
+        let tall = try XCTUnwrap(views.first).convert(views[0].bounds, to: nil).height
+
+        zoom.beginPinch()
+        for _ in 0..<9 {
+            zoom.changePinch(by: 0.03)
+            try await settle(1)
+        }
+        XCTAssertGreaterThan(zoom.value, 1.2)
+        XCTAssertEqual(try sizes(), before, "styled again at each step of the pinch")
+        // Still shown at the size of the pinch.
+        XCTAssertEqual(views[0].convert(views[0].bounds, to: nil).height, tall * zoom.value, accuracy: tall * 0.1)
+
+        zoom.endPinch()
+        let end = clock.now + .seconds(2)
+        while zoom.value != zoom.stop, clock.now < end { try await Task.sleep(for: .milliseconds(20)) }
+        try await settle()
+        XCTAssertEqual(zoom.stop, 1.25)
+        for (after, size) in zip(try sizes(), before) { XCTAssertEqual(after, size * 1.25, accuracy: 0.01) }
+        XCTAssertEqual(views[0].convert(views[0].bounds, to: nil).height, tall * 1.25, accuracy: 3)
+    }
+
+    /// Very long output is cut short on screen just as in what Find reads, while it is shown and growing.
+    func testCutOutputShowsAsFound() {
+        let stream = StreamText(.dict(["output_type": .string("stream"), "name": .string("stdout"), "text": .string("")]))
+        let view = OutputScrollView()
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        view.show(stream)
+        for n in 0..<30_000 {
+            stream.append("line \(n)\n")
+            if n % 1_000 == 0 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03)) }
+        }
+        let end = Date(timeIntervalSinceNow: 3)
+        while view.text.string != stream.shownText as String, Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        XCTAssertEqual(view.text.string, stream.shownText as String)
+        XCTAssertTrue(view.text.string.contains("lines not kept"))
+        XCTAssertTrue(view.text.string.hasSuffix("line 29999"))
+        XCTAssertLessThan(stream.chunks.count, 10)
+    }
+
     /// Short output uses TextKit 1, long output TextKit 2. Growing from one to the other loses nothing.
     func testGrowingLongKeepsEverything() throws {
         let stream = StreamText(.dict([:])), view = OutputScrollView()
@@ -278,6 +343,6 @@ final class OutputTests: XCTestCase {
         XCTAssertTrue(notebook.save(overwrite: true))
         let again = try Notebook(url: notebook.url, root: folder, server: nil)
         XCTAssertEqual(again.cells[0].outputs, cell.outputs)
-        XCTAssertEqual(again.cells[0].outputs[0]["text"]?.text?.hasSuffix("49\nend\r\n\u{1B}[31mred"), true)
+        XCTAssertEqual(again.cells[0].outputs[0]["text"]?.text?.hasSuffix("49\nend\n\u{1B}[31mred"), true)
     }
 }

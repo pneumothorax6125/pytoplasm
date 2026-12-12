@@ -125,6 +125,8 @@ public final class NotebookFinder {
         refreshing = nil
         stopWatching()
         show([], index: nil, truncated: false)
+        shownMarkdown = [:]
+        shownTerminal = [:]
     }
 
     // MARK: Moving
@@ -294,6 +296,10 @@ public final class NotebookFinder {
             }
             return false
         }
+        defer {
+            shownMarkdown = usedMarkdown; usedMarkdown = [:]
+            shownTerminal = usedTerminal; usedTerminal = [:]
+        }
         for cell in notebook.cells {
             for text in texts(of: cell, in: notebook) {
                 batch.append(text)
@@ -334,24 +340,47 @@ public final class NotebookFinder {
     private func texts(of cell: Cell, in notebook: Notebook) -> [(FindPlace, NSString)] {
         let own = FindPlace(cell: cell.id)
         let shown = cell.kind == .markdown && cell.rendered && notebook.editing != cell.id
-        var out = shown ? Self.markdown(cell.source, own) : [(own, cell.source as NSString)]
+        var out = shown ? markdown(cell.source, own) : [(own, cell.source as NSString)]
         guard cell.kind == .code else { return out }
         for item in cell.items {
             let place = FindPlace(cell: cell.id, output: item.id)
             switch item.shown {
             case .stream(let stream): out.append((place, stream.shownText))
-            case .text(let text, _): out.append((place, TerminalText.runs(text).map(\.text).joined() as NSString))
+            case .text(let text, _): out.append((place, terminal(text)))
             case .table(let table):
                 out.append((place, table.shownText as NSString))
-            case .markdown(let source): out += Self.markdown(source, place)
+            case .markdown(let source): out += markdown(source, place)
             case .image, .svg, .html, .latex, .widget, .unsupported: break
             }
         }
         return out
     }
 
-    private static func markdown(_ source: String, _ place: FindPlace) -> [(FindPlace, NSString)] {
-        MarkdownBlock.parse(source).flatMap(\.shownTexts).enumerated().map { (place.part($0), $1 as NSString) }
+    /// How many texts were made as shown, for tests.
+    @ObservationIgnored private(set) var made = 0
+    /// Making them is slow, and the notebook is searched again whenever output streams in.
+    /// Only those of the last search are kept.
+    @ObservationIgnored private var shownMarkdown: [String: [NSString]] = [:]
+    @ObservationIgnored private var usedMarkdown: [String: [NSString]] = [:]
+    @ObservationIgnored private var shownTerminal: [String: NSString] = [:]
+    @ObservationIgnored private var usedTerminal: [String: NSString] = [:]
+
+    private func markdown(_ source: String, _ place: FindPlace) -> [(FindPlace, NSString)] {
+        let texts = usedMarkdown[source] ?? shownMarkdown[source] ?? {
+            made += 1
+            return MarkdownBlock.parse(source).flatMap(\.shownTexts).map { $0 as NSString }
+        }()
+        usedMarkdown[source] = texts
+        return texts.enumerated().map { (place.part($0), $1) }
+    }
+
+    private func terminal(_ source: String) -> NSString {
+        let text = usedTerminal[source] ?? shownTerminal[source] ?? {
+            made += 1
+            return TerminalText.runs(source).map(\.text).joined() as NSString
+        }()
+        usedTerminal[source] = text
+        return text
     }
 
     // MARK: Watching

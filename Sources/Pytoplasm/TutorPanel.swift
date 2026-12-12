@@ -101,6 +101,12 @@ final class TutorFocus {
     }
 }
 
+/// Tells VoiceOver what happened, as when an answer is done. Tests listen in.
+@MainActor
+enum Announcer {
+    static var post: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+}
+
 /// The conversation with the tutor, in the window's inspector.
 struct TutorPanel: View {
     /// A pill with one line, and still the same corners with more.
@@ -126,7 +132,7 @@ struct TutorPanel: View {
                 if tutor.exchanges.isEmpty, tutor.earlier.isEmpty { empty } else { conversation(tutor) }
             }
             // The conversation goes on below the glass.
-            .safeAreaInset(edge: .bottom, spacing: 0) { question(tutor) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { QuestionBar(notebook: notebook, focused: $focused, send: send) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // With the text size chosen for the whole Mac, as the page.
@@ -147,6 +153,11 @@ struct TutorPanel: View {
             focused = true
             tutor.wantsFocus = false
         }
+        // VoiceOver does not see the answer arrive, so it hears when it is done.
+        .onChange(of: tutor.isBusy) { _, busy in
+            guard !busy, let last = tutor.exchanges.last else { return }
+            Announcer.post(last.problem.map { "The tutor could not answer: \($0)" } ?? "The tutor answered.")
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tutor")
     }
@@ -164,10 +175,10 @@ struct TutorPanel: View {
 
     private var empty: some View {
         VStack(spacing: 10) {
-            Image(systemName: "eyeglasses").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
+            Image(systemName: "eyeglasses").font(.system(size: Theme.size(26), weight: .light)).foregroundStyle(Theme.accent)
             Text("Ask the tutor").fontWeight(.semibold)
             Text("About the notebook, or about the cell you are in. Select code or output to ask about just that part.")
-                .font(.system(size: 14)).foregroundStyle(.secondary)
+                .font(.system(size: Theme.size(14))).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 32)
@@ -216,7 +227,7 @@ struct TutorPanel: View {
 
     private func earlier(_ tutor: Tutor) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Earlier").font(.system(size: 14)).foregroundStyle(.secondary).padding(.bottom, 4)
+            Text("Earlier").font(.system(size: Theme.size(14))).foregroundStyle(.secondary).padding(.bottom, 4)
             ForEach(tutor.earlier) { conversation in
                 EarlierRow(conversation: conversation) { tutor.open(conversation.id) }
                     .disabled(tutor.isBusy)
@@ -228,52 +239,62 @@ struct TutorPanel: View {
         }
     }
 
-    private func question(_ tutor: Tutor) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let code = tutor.attached {
-                HStack(alignment: .top, spacing: 0) {
-                    CodeSnippet(code: code, lines: 3, boxed: false).padding(.vertical, 6).padding(.leading, 10)
-                    PanelButton("Remove Code", "xmark") { tutor.detach() }
-                }
-                .background(Theme.fill, in: .rect(cornerRadius: 15))
-                .padding([.horizontal, .top], 5)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Ask the tutor", text: $notebook.question, axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(1...8).focused($focused)
-                    .onSubmit(send)
-                    // Gives the keys back to the notebook.
-                    .onExitCommand { focused = false }
-                    .padding(.vertical, 5)
-                    .frame(minHeight: 30)
-                Group {
-                    if tutor.isBusy {
-                        PanelButton("Stop", "stop.fill", filled: true) { tutor.stop() }
-                    } else {
-                        PanelButton("Send", "arrow.up", filled: true, action: send).disabled(isBlank)
+    /// Apart, so that typing updates only the field, not the conversation above it.
+    private struct QuestionBar: View {
+        @Bindable var notebook: Notebook
+        var focused: FocusState<Bool>.Binding
+        let send: () -> Void
+
+        private var tutor: Tutor { notebook.tutor }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                if let code = tutor.attached {
+                    HStack(alignment: .top, spacing: 0) {
+                        CodeSnippet(code: code, lines: 3, boxed: false).padding(.vertical, 6).padding(.leading, 10)
+                        PanelButton("Remove Code", "xmark") { tutor.detach() }
                     }
+                    // Not a token: the pill's 20 less the 5 around it, so that the corners are concentric.
+                    .background(Theme.fill, in: .rect(cornerRadius: 15))
+                    .padding([.horizontal, .top], 5)
                 }
-                // As high as one line, so that it is in its middle, and beside the last of several.
-                .frame(height: 30)
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("Ask the tutor", text: $notebook.question, axis: .vertical)
+                        .textFieldStyle(.plain).lineLimit(1...8).focused(focused)
+                        .onSubmit(send)
+                        // Gives the keys back to the notebook.
+                        .onExitCommand { focused.wrappedValue = false }
+                        .padding(.vertical, 5)
+                        .frame(minHeight: 30)
+                    Group {
+                        if tutor.isBusy {
+                            PanelButton("Stop", "stop.fill", filled: true) { tutor.stop() }
+                        } else {
+                            PanelButton("Send", "arrow.up", filled: true, action: send).disabled(TutorPanel.isBlank(notebook.question))
+                        }
+                    }
+                    // As high as one line, so that it is in its middle, and beside the last of several.
+                    .frame(height: 30)
+                }
+                // The button is 26 wide and high, so this leaves 7 on three sides of it.
+                .padding(.leading, 14).padding(.trailing, 7).padding(.bottom, 5).padding(.top, tutor.attached == nil ? 5 : 0)
             }
-            // The button is 26 wide and high, so this leaves 7 on three sides of it.
-            .padding(.leading, 14).padding(.trailing, 7).padding(.bottom, 5).padding(.top, tutor.attached == nil ? 5 : 0)
+            // One box, with the code in it as in a message.
+            .glassEffect(.regular.interactive(), in: TutorPanel.pill)
+            .overlay {
+                // The glass has its own edge, so only for the keyboard.
+                if focused.wrappedValue { TutorPanel.pill.strokeBorder(Theme.accent.opacity(0.6), lineWidth: 2).allowsHitTesting(false) }
+            }
+            .padding(8)
         }
-        // One box, with the code in it as in a message.
-        .glassEffect(.regular.interactive(), in: Self.pill)
-        .overlay {
-            // The glass has its own edge, so only for the keyboard.
-            if focused { Self.pill.strokeBorder(Theme.accent.opacity(0.6), lineWidth: 2).allowsHitTesting(false) }
-        }
-        .padding(8)
     }
 
-    private var isBlank: Bool { notebook.question.allSatisfy(\.isWhitespace) }
+    private static func isBlank(_ question: String) -> Bool { question.allSatisfy(\.isWhitespace) }
 
     private func send() {
         // What was selected a moment ago.
         focus.update(notebook)
-        guard !isBlank, !tutor.isBusy else { return }
+        guard !Self.isBlank(notebook.question), !tutor.isBusy else { return }
         tutor.ask(notebook.question, in: notebook)
         pinned = tutor.exchanges.last?.id
         notebook.question = ""

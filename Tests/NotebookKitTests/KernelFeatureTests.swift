@@ -290,6 +290,26 @@ final class KernelFeatureTests: XCTestCase {
 
     private func XCTUnwrapAsync<T>(_ value: T?) async throws -> T { try XCTUnwrap(value) }
 
+    // MARK: Python stopping
+
+    /// When Python dies, the notice offers to restart it, and its Restart brings back a Python that runs.
+    func testRestartFromTheNoticeThatPythonStopped() async throws {
+        let nb = try notebook(["import os\nos._exit(1)", "x = 2\nx"])
+        try await run(nb, [nb.cells[0]])
+        try await wait(30, "the notice") { nb.problem != nil }
+        XCTAssertEqual(nb.problem, Notebook.died)
+        XCTAssertTrue(nb.problemOffersRestart)
+        nb.restartAfterProblem()
+        XCTAssertNil(nb.problem)
+        try await wait(60, "Python back") { nb.status == "idle" }
+        try await run(nb, [nb.cells[1]])
+        XCTAssertNil(nb.problem)
+        XCTAssertEqual(nb.cells[1].outputs.first?["data"]?["text/plain"]?.text, "2")
+
+        nb.problem = "Could not save."
+        XCTAssertFalse(nb.problemOffersRestart, "only when Python stopped")
+    }
+
     // MARK: Widgets
 
     func testWidgets() async throws {

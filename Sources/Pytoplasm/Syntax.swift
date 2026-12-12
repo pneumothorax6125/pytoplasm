@@ -1,6 +1,7 @@
 import AppKit
 import NotebookKit
 import SwiftUI
+import Synchronization
 
 /// The colors of code, each for light and for dark.
 struct SyntaxColors: Sendable {
@@ -41,6 +42,14 @@ enum SyntaxTheme: String, CaseIterable, Identifiable, Sendable {
         defaults.string(forKey: key).flatMap(SyntaxTheme.init) ?? .one
     }
 
+    /// The theme code is drawn in. Kept here, as colors are asked for at every drawing, on any thread.
+    nonisolated static var chosen: SyntaxTheme {
+        get { kept.withLock { $0 } }
+        set { kept.withLock { $0 = newValue } }
+    }
+
+    private static let kept = Mutex(stored())
+
     var colors: SyntaxColors { self == .one ? Self.oneColors : Self.pierreColors }
 
     private static let oneColors: SyntaxColors = {
@@ -67,7 +76,7 @@ enum SyntaxTheme: String, CaseIterable, Identifiable, Sendable {
     /// A color that is the chosen theme's at each drawing, for text that AppKit keeps: it needs only to be drawn again.
     static func current(_ pick: @escaping @Sendable (SyntaxColors) -> NSColor) -> NSColor {
         NSColor(name: nil) { appearance in
-            let color = pick(stored().colors)
+            let color = pick(chosen.colors)
             var out = color
             appearance.performAsCurrentDrawingAppearance { out = color.usingColorSpace(.sRGB) ?? color }
             return out
@@ -84,6 +93,7 @@ final class SyntaxStyle {
         didSet {
             guard theme != oldValue else { return }
             UserDefaults.standard.set(theme.rawValue, forKey: SyntaxTheme.key)
+            SyntaxTheme.chosen = theme
             Theme.redraw()
         }
     }

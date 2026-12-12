@@ -19,15 +19,11 @@ struct PracticeSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New Practice Notebook").font(.headline)
             TextField("What do you want to practice? For example: list comprehensions, 8 exercises, medium. Or: the chain rule, a sheet to print", text: $request, axis: .vertical)
-                .textFieldStyle(.plain).lineLimit(4...10).focused($focused)
+                .lineLimit(4...10).focused($focused)
                 .disabled(writing != nil)
                 .onSubmit(write)
                 .padding(10)
-                .background(Theme.fill, in: .rect(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(focused ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: focused ? 2 : 1)
-                }
+                .modifier(FieldWell(focused: focused))
             if let problem {
                 Text(problem).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }

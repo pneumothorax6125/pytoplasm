@@ -24,7 +24,7 @@ struct EarlierRow: View {
                 if conversation.started != .distantPast { Text(date).foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(Color.primary.opacity(hovering ? 0.06 : 0), in: .rect(cornerRadius: 6))
+            .background(Color.primary.opacity(hovering ? 0.06 : 0), in: .rect(cornerRadius: Theme.Radius.chip))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -129,12 +129,12 @@ final class AnswerPacer {
         target = answer
         // Started over, as when tried again.
         if !answer.hasPrefix(text) { show(String(answer.prefix(Self.common(text, answer)))) }
-        guard task == nil, text.count < target.count else { return }
+        guard task == nil, text.utf8.count < target.utf8.count else { return }
         task = Task { [weak self] in
             while let self, !Task.isCancelled {
-                let next = Self.next(shown: text.count, in: target)
-                if next != text.count { show(String(target.prefix(next))) }
-                if next >= target.count { break }
+                let next = Self.next(shown: text.utf8.count, in: target)
+                if next != text.utf8.count { show(String(target[..<target.utf8.index(target.startIndex, offsetBy: next)])) }
+                if next >= target.utf8.count { break }
                 try? await Task.sleep(for: Self.tick)
             }
             self?.task = nil
@@ -152,17 +152,17 @@ final class AnswerPacer {
 
     private static func common(_ a: String, _ b: String) -> Int { zip(a, b).prefix { $0 == $1 }.count }
 
-    /// How many characters to show at the next tick: at least a few, a fifth of what is waiting,
-    /// and then to the end of the word, so that words come whole.
+    /// How far to show at the next tick, in UTF-8 bytes: at least a few characters, a fifth of what is waiting,
+    /// and then to the end of the word, so that words come whole. Looks only at what it lets out.
     static func next(shown: Int, in target: String) -> Int {
-        let total = target.count
+        let total = target.utf8.count
         guard shown < total else { return total }
-        let step = max(3, Int((Double(total - shown) * 0.2).rounded(.up)))
-        var end = min(total, shown + step)
-        let characters = Array(target)
+        var step = max(3, Int((Double(total - shown) * 0.2).rounded(.up)))
+        var end = target.utf8.index(target.startIndex, offsetBy: shown)
+        while end < target.endIndex, step > 0 { end = target.index(after: end); step -= 1 }
         var limit = 16
-        while end < total, !characters[end].isWhitespace, limit > 0 { end += 1; limit -= 1 }
-        return end
+        while end < target.endIndex, !target[end].isWhitespace, limit > 0 { end = target.index(after: end); limit -= 1 }
+        return target.utf8.distance(from: target.startIndex, to: end)
     }
 }
 
@@ -174,7 +174,7 @@ struct ActivityRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: activity.symbol)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: Theme.size(14), weight: .medium))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 20)
                 .contentTransition(.symbolEffect(.replace))
@@ -215,7 +215,7 @@ private struct Note<Actions: View>: View {
             }
             actions.padding(.leading, 28)
         }
-        .font(.system(size: 14))
+        .font(.system(size: Theme.size(14)))
     }
 }
 
@@ -235,10 +235,11 @@ private struct NoteButton: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: symbol)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: Theme.size(13), weight: .medium))
                 .foregroundStyle(Theme.accent)
                 .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Theme.accent.opacity(hovering ? 0.18 : 0.1), in: .capsule)
+                // Clear at rest, so that a row of them reads as words, not chips. The bed comes with the pointer.
+                .background(Theme.accent.opacity(hovering ? 0.12 : 0), in: .capsule)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
@@ -257,8 +258,8 @@ struct CodeSnippet: View {
             .lineLimit(lines)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(boxed ? 8 : 0)
-            .background(boxed ? Theme.fill : .clear, in: .rect(cornerRadius: 8))
-            .overlay { if boxed { RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line) } }
+            .background(boxed ? Theme.fill : .clear, in: .rect(cornerRadius: Theme.Radius.well))
+            .overlay { if boxed { RoundedRectangle(cornerRadius: Theme.Radius.well).strokeBorder(Theme.line) } }
             .accessibilityLabel("Selected code")
             .accessibilityValue(code)
     }
@@ -281,6 +282,7 @@ struct PanelButton: View {
     }
 
     private var bed: Color {
+        // Dark enough for the white symbol on it.
         if filled { return enabled ? Theme.accent.opacity(hovering ? 0.85 : 1) : Color.primary.opacity(0.06) }
         return Color.primary.opacity(hovering && enabled ? 0.08 : 0)
     }
@@ -288,9 +290,9 @@ struct PanelButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: Theme.size(12), weight: .semibold))
                 .foregroundStyle(filled && enabled ? Color.white : .secondary.opacity(enabled ? 1 : 0.6))
-                .frame(width: 26, height: 26)
+                .frame(width: Theme.size(26), height: Theme.size(26))
                 .background(bed, in: .circle)
                 .contentShape(.circle)
         }

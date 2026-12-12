@@ -5,35 +5,69 @@ import WebKit
 
 /// HTML and scripts from the kernel, such as styled tables and interactive charts, each in a page of its own.
 /// The page is as tall as its content, so the notebook scrolls and not the page.
+/// Made once it comes within two screens of what is shown, and then kept: a notebook can have many.
 struct HTMLOutput: View {
     let html: String
     /// Whether its scripts run. Not those of output saved in a notebook that is not trusted yet.
     var scripts = true
-    @State private var height: CGFloat = 1
+    @State private var height: CGFloat?
+    /// Whether the page is made. Nil until it is known whether it is near the screen.
+    @State private var made: Bool?
+    /// Made after it was passed over, as by a jump.
+    @State private var late = false
     @Environment(\.zoom) private var zoom
 
+    /// How tall each page was, at 100 %, so that it takes its room before it is made again.
+    @MainActor static var heights: [Int: CGFloat] = [:]
+
     var body: some View {
-        HTMLPage(html: html, scripts: scripts, zoom: zoom, height: $height)
-            // Whether scripts run is set when the page's view is made.
-            .id(scripts)
-            .frame(height: max(1, height))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if made == true {
+                HTMLPage(html: html, scripts: scripts, late: late, zoom: zoom, height: $height)
+                    // Whether scripts run is set when the page's view is made.
+                    .id(scripts)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(height: max(1, height ?? room))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Bool.self, of: Self.near) { near in
+            if near, made != true { late = made == false; made = true } else if made == nil { made = false }
+        }
     }
 
+    /// The room it takes until its page tells: as tall as it was, or about a line for each row of a table.
+    private var room: CGFloat {
+        if let known = Self.heights[html.hashValue] { return known * zoom }
+        let rows = html.ranges(of: "<tr").count
+        return (rows > 0 ? CGFloat(rows) * 29 + 2 : 200) * zoom
+    }
+
+    /// Within two screens of what the scroll view shows. Outside of one, always.
+    private static func near(_ proxy: GeometryProxy) -> Bool {
+        guard let screen = proxy.bounds(of: .scrollView), screen.height > 0 else { return true }
+        let frame = proxy.frame(in: .scrollView)
+        return frame.maxY > screen.minY - 2 * screen.height && frame.minY < screen.maxY + 2 * screen.height
+    }
+
+    /// How tall the content is. Not the document's scroll height, which is never less than the page, so that
+    /// a page made in more room than it needs still shrinks to its content.
+    static let measure = "Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.getBoundingClientRect().height))"
+
     /// Tells the app how tall the page is. The app's own, so it also runs where the page's scripts do not.
+    /// Only when it changes: each page asking on a timer added up in notebooks with many.
     static let sizeScript = """
         (() => {
             let last = 0;
             const report = () => {
                 if (!document.body) return;
-                const h = Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight,
-                                             document.body.getBoundingClientRect().height));
+                const h = \(measure);
                 if (h !== last) { last = h; window.webkit.messageHandlers.size.postMessage(h); }
             };
             new ResizeObserver(report).observe(document.documentElement);
             window.addEventListener('load', report);
             document.addEventListener('DOMContentLoaded', () => { new ResizeObserver(report).observe(document.body); report(); });
-            setInterval(report, 500);
         })();
         """
 
@@ -66,8 +100,9 @@ struct HTMLOutput: View {
 private struct HTMLPage: NSViewRepresentable {
     let html: String
     let scripts: Bool
+    let late: Bool
     let zoom: CGFloat
-    @Binding var height: CGFloat
+    @Binding var height: CGFloat?
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
 
@@ -83,12 +118,14 @@ private struct HTMLPage: NSViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
         view.setAccessibilityLabel("Output")
+        view.keepsPlace = late
         load(view, context: context)
         return view
     }
 
     func updateNSView(_ view: OutputWebView, context: Context) {
         context.coordinator.height = $height
+        view.keepsPlace = late
         if view.pageZoom != zoom { view.pageZoom = zoom }
         if context.coordinator.loaded != html { load(view, context: context) }
     }
@@ -106,23 +143,28 @@ private struct HTMLPage: NSViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-        var height: Binding<CGFloat>
+        var height: Binding<CGFloat?>
         var loaded: String?
-        init(height: Binding<CGFloat>) { self.height = height }
+        init(height: Binding<CGFloat?>) { self.height = height }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let value = message.body as? Double, let view = message.webView else { return }
-            let shown = CGFloat(value) * view.pageZoom
-            if abs(height.wrappedValue - shown) >= 1 { height.wrappedValue = shown }
+            tell(CGFloat(value), view)
         }
 
         /// Once more when the page is there, asked by the app itself.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            webView.evaluateJavaScript("Math.ceil(Math.max(document.body.scrollHeight, document.documentElement.scrollHeight))") { [weak self, weak webView] value, _ in
+            webView.evaluateJavaScript(HTMLOutput.measure) { [weak self, weak webView] value, _ in
                 guard let self, let webView, let value = value as? Double else { return }
-                let shown = CGFloat(value) * webView.pageZoom
-                if abs(self.height.wrappedValue - shown) >= 1 { self.height.wrappedValue = shown }
+                tell(CGFloat(value), webView)
             }
+        }
+
+        private func tell(_ value: CGFloat, _ view: WKWebView) {
+            if let loaded { HTMLOutput.heights[loaded.hashValue] = value }
+            let shown = value * view.pageZoom
+            guard height.wrappedValue.map({ abs($0 - shown) < 1 }) != true else { return }
+            if let view = view as? OutputWebView { view.keepingPlace { height.wrappedValue = shown } } else { height.wrappedValue = shown }
         }
 
         /// Links open in the browser, not in the output.
@@ -146,11 +188,49 @@ private struct HTMLPage: NSViewRepresentable {
 
 /// Lets the notebook scroll over it. Only sideways scrolling, for a wide table, stays in the output.
 final class OutputWebView: WKWebView {
+    /// Made after a jump past it. Taking its height above the selected cell, or above the screen, it does not move
+    /// what one jumped to: the page scrolls by as much.
+    var keepsPlace = false
+
+    func keepingPlace(_ change: () -> Void) {
+        guard keepsPlace, let window, let scroll = enclosingScrollView else { return change() }
+        let clip = scroll.contentView
+        var screen = clip.bounds
+        screen.origin.y += scroll.contentInsets.top
+        func place(_ view: NSView) -> NSRect { clip.convert(view.bounds, from: view) }
+        let selected = SelectedCellMark.marks.allObjects.first { $0.window === window && $0.enclosingScrollView === scroll && place($0).intersects(screen) }
+        guard place(self).minY < (selected.map { place($0).minY } ?? screen.minY) else { return change() }
+        // The selected cell stays where it is on screen, or else what comes after this page.
+        let anchor = { selected.map { place($0).minY } ?? place(self).maxY }
+        let before = anchor() - clip.bounds.minY
+        change()
+        window.contentView?.layoutSubtreeIfNeeded()
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: anchor() - before))
+        scroll.reflectScrolledClipView(clip)
+    }
+
     override func scrollWheel(with event: NSEvent) {
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
             super.scrollWheel(with: event)
         } else {
             nextResponder?.scrollWheel(with: event)
         }
+    }
+}
+
+/// Behind the selected cell, so that pages made late know where it is.
+struct SelectedCellMark: NSViewRepresentable {
+    @MainActor static let marks = NSHashTable<NSView>.weakObjects()
+
+    func makeNSView(context: Context) -> NSView {
+        let view = PassiveView()
+        Self.marks.add(view)
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class PassiveView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

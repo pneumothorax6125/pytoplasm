@@ -38,20 +38,18 @@ struct DebugPanel: View {
 
             if let stop = debugger.stopped {
                 HStack(alignment: .top, spacing: 12) {
-                    List(stop.frames) { frame in
-                        Button { Task { await debugger.show(frame) } } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(frame.name).font(.callout.monospaced())
-                                Text(place(frame)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(.rect)
+                    // A list the arrow keys move through. Choosing a frame shows its variables.
+                    List(stop.frames, selection: Binding(get: { debugger.frame?.id }, set: { choose($0, in: stop) })) { frame in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(frame.name).font(.callout.monospaced())
+                            Text(place(frame)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                         }
-                        .buttonStyle(.plain)
-                        .listRowBackground(frame == debugger.frame ? Theme.accent.opacity(0.15) : Color.clear)
+                        .accessibilityElement(children: .combine)
                     }
                     .frame(width: 200)
+                    .modifier(Well())
                     List(debugger.variables) { value in DebugValueRow(debugger: debugger, value: value) }
+                        .modifier(Well())
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -59,13 +57,29 @@ struct DebugPanel: View {
             }
         }
         .padding(12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .glassEffect(.regular, in: Theme.floatingShape)
         .frame(maxWidth: 720)
+    }
+
+    /// Lists are content, so they sit in a painted well cut into the glass, not on the glass itself.
+    private struct Well: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .padding(.vertical, 4)
+                .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.well))
+                .overlay { RoundedRectangle(cornerRadius: Theme.Radius.well).strokeBorder(Theme.line) }
+        }
     }
 
     private var status: String {
         if let top = debugger.stopped?.top { return "Paused in \(top.name), line \(top.line)" }
         return notebook.isBusy ? "Running…" : "Debugger on. Add breakpoints with Command-B."
+    }
+
+    /// Shows the variables of the frame chosen in the list.
+    private func choose(_ id: Debugger.Frame.ID?, in stop: Debugger.Stop) {
+        guard let frame = stop.frames.first(where: { $0.id == id }) else { return }
+        Task { await debugger.show(frame) }
     }
 
     private func place(_ frame: Debugger.Frame) -> String {

@@ -197,6 +197,35 @@ final class PrintTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: notebook.url), before)
     }
 
+    /// Outputs and pictures are read for paper only when they are printed, and once.
+    func testReadsOnlyWhatIsPrinted() throws {
+        try Data(base64Encoded: png(40, 20))!.write(to: folder.appendingPathComponent("plot.png"))
+        let outputs = [data("image/png", png(64, 32)), data("text/html", "<p>Some <b>HTML</b></p>"), stream("out\n")]
+        let notebook = try notebook([code("a", outputs), text("![plot](plot.png)"), code("b", outputs), code("c", outputs)], name: "lazy")
+        notebook.selection = notebook.cells[2].id
+        let size = CGSize(width: 500, height: 700)
+        PrintJob.reads = 0
+        let job = PrintJob(notebook)
+        XCTAssertEqual(PrintJob.reads, 0, "Nothing before the pages are laid out")
+        _ = PrintLayout(job, options: PrintOptions(content: .withoutOutputs), size: size)
+        XCTAssertEqual(PrintJob.reads, 1, "Without outputs: only the picture of the text cell")
+        _ = PrintLayout(job, options: PrintOptions(content: .selectedCell), size: size)
+        XCTAssertEqual(PrintJob.reads, 4, "The selected cell's three outputs")
+        _ = PrintLayout(job, options: PrintOptions(), size: size)
+        _ = PrintLayout(job, options: PrintOptions(), size: CGSize(width: 400, height: 600))
+        XCTAssertEqual(PrintJob.reads, 10, "The rest, once however often the pages are laid out")
+    }
+
+    /// The text of HTML is read without WebKit's importer, which is slow and needs the main thread.
+    func testHTMLTextIsQuick() {
+        let html = (0..<200).map { "<div><h2>Part \($0)</h2><p>Some <b>bold</b> &amp; <i>more</i>&nbsp;text&#33;</p><ul><li>one</li><li>two</li></ul></div>" }
+        let start = Date()
+        for one in html { _ = PrintJob.plainText(one) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.1)
+        XCTAssertEqual(PrintJob.plainText(html[0]), "Part 0\nSome bold & more text!\n• one\n• two")
+        XCTAssertEqual(PrintJob.plainText("a<br>b &lt;c&gt; &#x41;&quot;  \n  d"), "a\nb <c> A\" d")
+    }
+
     func testSheetOptions() throws {
         let keys = ["PrintContent", "PrintNumbers", "PrintHeader"]
         let old = keys.map { UserDefaults.standard.object(forKey: $0) }

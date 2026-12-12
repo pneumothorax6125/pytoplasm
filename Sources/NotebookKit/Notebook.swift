@@ -316,6 +316,30 @@ public final class Notebook: Identifiable {
         touch()
     }
 
+    /// The heading whose section the selected cell is in: itself if it is an open heading, else the nearest above it
+    /// of a higher level. Left arrow and Cell > Fold Section.
+    public var foldableHeading: Cell? {
+        guard let cell = selectedCell, let index = cells.firstIndex(where: { $0 === cell }) else { return nil }
+        if cell.heading != nil, !cell.isCollapsed { return cell }
+        let level = cell.heading ?? 7
+        return cells[..<index].last { ($0.heading ?? 7) < level }
+    }
+
+    /// Folds the section the selected cell is in. Returns false if it is in none.
+    @discardableResult public func foldSelected() -> Bool {
+        guard let heading = foldableHeading else { return false }
+        if !heading.isCollapsed { toggleCollapsed(heading) }
+        selection = heading.id
+        return true
+    }
+
+    /// Shows the cells under the selected heading again. Returns false if it is not folded.
+    @discardableResult public func unfoldSelected() -> Bool {
+        guard let cell = selectedCell, cell.isCollapsed, cell.heading != nil else { return false }
+        toggleCollapsed(cell)
+        return true
+    }
+
     private func unfold(around id: Cell.ID) {
         guard cells.contains(where: \.isCollapsed) else { return }
         while let heading = folded[id] { heading.isCollapsed = false }
@@ -543,18 +567,40 @@ public final class Notebook: Identifiable {
         return back
     }
 
-    public init(url: URL, root: URL, server: JupyterServer?, claude: ClaudeCode = ClaudeCode()) throws {
+    /// A notebook's file, read and checked. A big one takes a while, so opening does this off the main thread.
+    public struct File: Sendable {
+        let data: Data
+        let json: JSON
+        let trusted: Bool
+        fileprivate let stamp: Stamp?
+    }
+
+    public nonisolated static func read(_ url: URL) throws -> File {
+        // Taken before reading, so a change in between is seen the next time.
+        let stamp = stamp(url)
+        let data = try Data(contentsOf: url)
+        let json = try JSON.parse(data)
+        guard json["nbformat"]?.int == 4, json["cells"]?.array != nil else {
+            throw KitError("This notebook uses an older format that this app cannot edit.")
+        }
+        return File(data: data, json: json, trusted: Trust.isKnown(data), stamp: stamp)
+    }
+
+    public convenience init(url: URL, root: URL, server: JupyterServer?, claude: ClaudeCode = ClaudeCode()) throws {
+        try self.init(url: url, root: root, server: server, claude: claude, file: Self.read(url))
+    }
+
+    public init(url: URL, root: URL, server: JupyterServer?, claude: ClaudeCode = ClaudeCode(), file: File) throws {
         self.claude = claude
         self.url = url
         self.root = root
         self.server = server
-        lastSaved = try Data(contentsOf: url)
-        raw = try JSON.parse(lastSaved)
-        guard raw["nbformat"]?.int == 4, let list = raw["cells"]?.array else {
-            throw KitError("This notebook uses an older format that this app cannot edit.")
-        }
-        cells = try list.map { try Cell($0) }
-        trusted = Trust.isKnown(lastSaved)
+        lastSaved = file.data
+        raw = file.json
+        cells = try (file.json["cells"]?.array ?? []).map { try Cell($0) }
+        trusted = file.trusted
+        // So the first look at the file does not read it all.
+        seen = file.stamp
         loadTutor()
         kernelName = raw["metadata"]?["kernelspec"]?["name"]?.string ?? "python3"
         selection = cells.first?.id
@@ -655,6 +701,21 @@ public final class Notebook: Identifiable {
 
     @ObservationIgnored private let disk = Disk()
     @ObservationIgnored private var writing = false
+    /// Counts the writes and reloads, for what shows the earlier versions kept on disk.
+    public private(set) var saves = 0
+    /// Cmd-S asked while a write was on its way, so the next follows at once.
+    @ObservationIgnored private var again = false
+    /// For tests, to hold the writes up.
+    var saveQueue: DispatchQueue { disk.queue }
+
+    /// Cmd-S. Writes off the main thread, like the autosave, so a notebook with many plots does not freeze.
+    /// Quitting, moving and the like use `save()`, which waits for the file to be written.
+    public func saveSoon() {
+        guard !closed, dirty, !conflict else { return }
+        autosave?.cancel()
+        autosave = nil
+        if writing { again = true } else { saveInBackground() }
+    }
 
     /// The autosave. A notebook with many plots takes a while to turn into text and to write, so only gathering
     /// the cells happens here, and the rest where it does not hold up typing.
@@ -696,7 +757,9 @@ public final class Notebook: Identifiable {
             guard let data = outcome.data else { continue }
             lastSaved = data
             seen = outcome.stamp
-            if outcome.edits == edits { dirty = false } else if autosave == nil, !closed { scheduleSave(after: 2) }
+            saves += 1
+            if outcome.edits == edits { dirty = false } else if autosave == nil, !closed { scheduleSave(after: again ? 0 : 2) }
+            again = false
         }
     }
 
@@ -798,6 +861,7 @@ public final class Notebook: Identifiable {
             if canBeKnown { Trust.remember(data) }
             lastSaved = data
             seen = Self.stamp(url)
+            saves += 1
             dirty = false
             conflict = false
             return true
@@ -807,7 +871,7 @@ public final class Notebook: Identifiable {
         }
     }
 
-    private struct Stamp: Equatable {
+    fileprivate struct Stamp: Equatable, Sendable {
         let seconds: Int, nanoseconds: Int, size: Int64, inode: UInt64
     }
     /// The file as it was when last found to be `lastSaved`, so an unchanged file is not read again.
@@ -833,14 +897,14 @@ public final class Notebook: Identifiable {
     /// Drops local edits and reads the file again.
     public func reload() {
         do {
-            let data = try Data(contentsOf: url)
-            let json = try JSON.parse(data)
-            let fresh = try (json["cells"]?.array ?? []).map { try Cell($0) }
+            let file = try Self.read(url)
+            let fresh = try (file.json["cells"]?.array ?? []).map { try Cell($0) }
             queue = []
-            raw = json
-            lastSaved = data
-            trusted = Trust.isKnown(data)
-            seen = nil
+            raw = file.json
+            lastSaved = file.data
+            trusted = file.trusted
+            seen = file.stamp
+            saves += 1
             cells = fresh
             // The conversations are the file's too.
             loadTutor()
@@ -1237,6 +1301,19 @@ public final class Notebook: Identifiable {
     """
     static let lost = "The connection to Python was lost while this cell ran. Run it again to connect."
 
+    static let couldNotStartAgain = "Python stopped and could not start again. Its variables are gone. Run a cell to start it."
+
+    /// The problem is that Python stopped, so the notice offers Restart.
+    public var problemOffersRestart: Bool { [Self.died, Self.lost, Self.couldNotStartAgain].contains(problem) }
+
+    /// The notice's Restart: a new Python in place of the one that stopped. Not `restart()`: Jupyter is still
+    /// restarting a kernel that died by itself, and refuses that.
+    public func restartAfterProblem() {
+        problem = nil
+        shutDown()
+        Task { await startKernel() }
+    }
+
     private func cancelQueue() {
         queue.forEach { $0.run = .none }
         queue = []
@@ -1261,6 +1338,9 @@ public final class Notebook: Identifiable {
     @ObservationIgnored private var stayStopped = false
     /// Whether Python runs for this notebook, or is starting.
     public var hasKernel: Bool { status != "not started" }
+
+    /// Nothing would be lost in letting it go: no edits, no Python, nothing running.
+    public var isIdle: Bool { !dirty && !conflict && !isBusy && !tutorIsBusy && !hasKernel }
 
     /// Ends Python for this notebook and frees its memory. The outputs stay. Running a cell starts it again.
     public func shutDown() {
@@ -1302,7 +1382,7 @@ public final class Notebook: Identifiable {
                 guard let self else { return }
                 // While a cell runs, the run tells it.
                 if state == "dead", status != "dead", !stopExpected, !isBusy {
-                    problem = "Python stopped and could not start again. Its variables are gone. Run a cell to start it."
+                    problem = Self.couldNotStartAgain
                 }
                 status = state
             }

@@ -103,6 +103,33 @@ struct NotebookWindow: View {
     }
 }
 
+/// File > Revert To. A view of its own, so the copies on disk are listed again only when the notebook was saved
+/// or read again, not each time the menus are made.
+private struct RevertMenu: View {
+    let state: AppState
+    let notebook: Notebook?
+
+    /// Copies made before saves, at most one every ten minutes.
+    private var versions: [Versions.Version] {
+        guard let notebook else { return [] }
+        _ = notebook.saves
+        return Array(Versions.list(for: notebook.url).prefix(20))
+    }
+
+    var body: some View {
+        let versions = versions
+        Menu("Revert To") {
+            if versions.isEmpty { Text("No Earlier Versions Yet") }
+            ForEach(versions) { version in
+                Button(version.date.formatted(date: .abbreviated, time: .shortened)) {
+                    if let notebook { state.revert(notebook, to: version) }
+                }
+            }
+        }
+        .disabled(notebook == nil)
+    }
+}
+
 struct NotebookCommands: Commands {
     let state: AppState
     @AppStorage("PageView") private var pageView = false
@@ -140,7 +167,7 @@ struct NotebookCommands: Commands {
                 if let url = try? Briefs.profileFile(in: state.root) { NSWorkspace.shared.open(url) }
             }        }
         CommandGroup(replacing: .saveItem) {
-            Button("Save") { notebook?.save() }
+            Button("Save") { notebook?.saveSoon() }
                 .keyboardShortcut("s")
                 .disabled(notebook == nil)
             Button("Show in Finder") {
@@ -149,17 +176,7 @@ struct NotebookCommands: Commands {
             .disabled(notebook == nil)
             Button("Trust Notebook") { notebook?.trust() }
                 .disabled(notebook?.blocksScripts != true)
-            Menu("Revert To") {
-                // Copies made before saves, at most one every ten minutes.
-                let versions = notebook.map { Array(Versions.list(for: $0.url).prefix(20)) } ?? []
-                if versions.isEmpty { Text("No Earlier Versions Yet") }
-                ForEach(versions) { version in
-                    Button(version.date.formatted(date: .abbreviated, time: .shortened)) {
-                        if let notebook { state.revert(notebook, to: version) }
-                    }
-                }
-            }
-            .disabled(notebook == nil)
+            RevertMenu(state: state, notebook: notebook)
             Menu("Export As") {
                 ForEach(Export.Format.allCases, id: \.self) { format in
                     Button(format.title + "…") { if let notebook { Exporting.export(notebook, as: format) } }
@@ -190,7 +207,7 @@ struct NotebookCommands: Commands {
             Toggle("Page View", isOn: $pageView)
                 .keyboardShortcut("p", modifiers: [.command, .option])
             Toggle("Tutor", systemImage: "eyeglasses", isOn: $showsTutor)
-                .keyboardShortcut("t", modifiers: [.command, .option])
+                .keyboardShortcut(MenuKeys.tutor)
             Toggle("All Files in Sidebar", isOn: Binding(get: { state.showsAllFiles }, set: { state.showsAllFiles = $0 }))
             Divider()
             Button("Actual Size") { state.zoom.reset() }.keyboardShortcut("0")
@@ -238,6 +255,11 @@ struct NotebookCommands: Commands {
                         }
                     }
                 }
+                // Left and Right arrows do these too, as Help > Keyboard Shortcuts says.
+                Button("Fold Section") { notebook?.foldSelected() }
+                    .disabled(notebook?.foldableHeading == nil)
+                Button("Show Section") { notebook?.unfoldSelected() }
+                    .disabled(notebook?.selectedCell?.isCollapsed != true)
                 Divider()
                 Button("Move Up") { notebook?.moveSelected(by: -1) }
                     .keyboardShortcut(.upArrow, modifiers: [.command, .control])
@@ -293,7 +315,7 @@ struct NotebookCommands: Commands {
         }
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts") { openWindow(id: ShortcutsView.windowID) }
-                .keyboardShortcut("/", modifiers: [.command, .shift])
+                .keyboardShortcut(MenuKeys.keyboardShortcuts)
         }
     }
 }

@@ -18,7 +18,12 @@ struct NotebookView: View {
     @State private var hidesTrust = false
     /// How much of the page's bottom the debugger is over.
     @State private var debugHeight: CGFloat = 0
+    /// The cell VoiceOver is on. It follows the selection, and the selection follows it.
+    @AccessibilityFocusState private var voiceOver: Cell.ID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let zoom: Zoom
+
+    private var motion: Motion { Motion(reduced: reduceMotion) }
 
     /// Where the page is scrolled to. A class, so that scrolling does not update the view.
     private final class Offset { var point = CGPoint.zero }
@@ -50,7 +55,7 @@ struct NotebookView: View {
         .overlay(alignment: .topTrailing) {
             if notebook.finder.isOpen {
                 FindBar(finder: notebook.finder).padding(.top, 10).padding(.trailing, 20)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(motion.slide(from: .top))
             }
         }
         .animation(.snappy(duration: 0.2), value: notebook.finder.isOpen)
@@ -60,7 +65,7 @@ struct NotebookView: View {
                     // The page ends above it, so that its last cells can be scrolled into view.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { debugHeight = $0 + 24 }
                     .padding(.horizontal, 20).padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(motion.slide(from: .bottom))
                     .onDisappear { debugHeight = 0 }
             }
         }
@@ -68,7 +73,7 @@ struct NotebookView: View {
         .overlay(alignment: .top) { notices.padding(.top, 10) }
         .animation(.snappy(duration: 0.2), value: notebook.problem)
         .animation(.snappy(duration: 0.2), value: notebook.undoNotice)
-        .modifier(FadingNotice(text: notebook.undoNotice, seconds: 7) { notebook.undoNotice = nil })
+        .animation(.snappy(duration: 0.2), value: notebook.blocksScripts && !hidesTrust)
         .background(pageView ? Theme.desk : Theme.page)
         // Keys reach the notebook without it holding the focus, which it would take from other fields.
         .background { KeyCatcher(notebook: notebook, zoom: zoom) }
@@ -149,15 +154,17 @@ struct NotebookView: View {
             if notebook.blocksScripts, !hidesTrust {
                 NoticeBar(kind: .problem, text: "Output saved in this notebook has scripts. They are not run, as the notebook may be someone else’s.",
                           actionTitle: "Trust Notebook", action: { notebook.trust() }) { hidesTrust = true }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(motion.slide(from: .top))
             }
             if let problem = notebook.problem {
-                NoticeBar(kind: .problem, text: problem) { notebook.problem = nil }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                // When Python stopped, starting it again is one click away.
+                NoticeBar(kind: .problem, text: problem, actionTitle: notebook.problemOffersRestart ? "Restart" : nil,
+                          action: { notebook.restartAfterProblem() }) { notebook.problem = nil }
+                    .transition(motion.slide(from: .top))
             }
             if let notice = notebook.undoNotice {
-                NoticeBar(kind: .done, text: notice, actionTitle: "Undo", action: { notebook.undo() }) { notebook.undoNotice = nil }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                NoticeBar(kind: .done, text: notice, actionTitle: "Undo", action: { notebook.undo() }, fadesAfter: 7) { notebook.undoNotice = nil }
+                    .transition(motion.slide(from: .top))
             }
         }
     }
@@ -168,8 +175,10 @@ struct NotebookView: View {
             ScrollView(pageWidth + margin * 2 > viewport.width ? [.horizontal, .vertical] : .vertical) {
                 // Not lazy: editors must keep their undo history and focus while off screen.
                 VStack(spacing: 6 * scale) {
+                    // Counted once here, and not by each cell.
+                    let numbers = Dictionary(uniqueKeysWithValues: notebook.cells.enumerated().map { ($1.id, $0 + 1) })
                     ForEach(notebook.visibleCells.prefix(built)) { cell in
-                        CellView(notebook: notebook, cell: cell).id(cell.id)
+                        CellView(notebook: notebook, cell: cell, number: numbers[cell.id] ?? 0, voiceOver: $voiceOver).id(cell.id)
                     }
                     if notebook.cells.isEmpty {
                         Button { notebook.insert(below: true) } label: {
@@ -199,6 +208,7 @@ struct NotebookView: View {
             // Not .hidden, which still shows them with a mouse.
             .scrollIndicators(.never)
             .environment(\.zoom, scale)
+            .environment(\.restingZoom, zoom.stop * SystemText.shared.scale)
             .environment(\.runsSavedScripts, notebook.trusted)
             .environment(\.widgets, notebook.widgets)
             .scrollPosition($position)
@@ -211,6 +221,10 @@ struct NotebookView: View {
             // The system's progressive blur where cells pass under the toolbar.
             .scrollEdgeEffectStyle(.soft, for: .top)
             .modifier(ScrollToSelection(notebook: notebook, scroll: scroll))
+            .onChange(of: notebook.selection) { _, id in if voiceOver != id { voiceOver = id } }
+            .onChange(of: voiceOver) { _, id in
+                if let id, id != notebook.selection, notebook.editing == nil { notebook.selection = id }
+            }
         }
     }
 
@@ -218,11 +232,12 @@ struct NotebookView: View {
     private struct ScrollToSelection: ViewModifier {
         let notebook: Notebook
         let scroll: ScrollViewProxy
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func body(content: Content) -> some View {
             content.onChange(of: notebook.selection) { _, id in
                 // Find scrolls to the match itself, not to the top of its cell.
-                if let id, id != notebook.finder.current?.place.cell { withAnimation(.snappy(duration: 0.2)) { scroll.scrollTo(id) } }
+                if let id, id != notebook.finder.current?.place.cell { withAnimation(Motion(reduced: reduceMotion).scroll) { scroll.scrollTo(id) } }
             }
         }
     }
@@ -316,9 +331,10 @@ enum KernelState {
 private struct ImportedLibraries: View {
     let notebook: Notebook
     @State private var shown: [Library] = []
+    @State private var scanner = ImportScanner()
 
     private var imported: [Library] {
-        Library.imported(by: notebook.cells.filter { $0.kind == .code }.map(\.source))
+        scanner.libraries(in: notebook.cells.filter { $0.kind == .code }.map { ($0.id, $0.source) })
     }
 
     var body: some View {
@@ -328,7 +344,7 @@ private struct ImportedLibraries: View {
 }
 
 /// The glass controls in the middle of the window toolbar, after the logos of the imported libraries.
-private struct RunBar: View {
+struct RunBar: View {
     let notebook: Notebook
 
     var body: some View {
@@ -377,15 +393,32 @@ private struct RunBar: View {
     }
 
     private func icon(_ title: String, _ symbol: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+        RunBarIcon(title: title, symbol: symbol, enabled: enabled, action: action)
+    }
+}
+
+/// A symbol in the run bar: clear at rest, a circle under the pointer, so that each shows it is its own button.
+private struct RunBarIcon: View {
+    let title: String
+    let symbol: String
+    let enabled: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
         Button(action: action) {
             // The toolbar would otherwise draw these white.
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.accent.opacity(enabled ? 1 : 0.35))
-                .frame(width: 28, height: 28).contentShape(.circle)
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(hovering && enabled ? 0.08 : 0), in: .circle)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .help(title)
         .accessibilityLabel(title)
     }
@@ -495,16 +528,20 @@ final class ChoiceItem: NSMenuItem {
 private struct CellView: View {
     let notebook: Notebook
     let cell: Cell
+    /// Its place in the notebook, from 1, as VoiceOver says it.
+    let number: Int
+    var voiceOver: AccessibilityFocusState<Cell.ID?>.Binding
     @State private var hovering = false
     /// The add button reaches below the cell, where the cell's own hover ends.
     @State private var hoveringAdd = false
     @Environment(\.zoom) private var zoom
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(CodeAid.lineNumbers.rawValue) private var lineNumbers = false
     @AppStorage(CodeAid.errors.rawValue) private var marksErrors = false
 
     /// Where a dragged cell would go: above this one, or below.
     @State private var dropAbove: Bool?
-    @State private var height: CGFloat = 0
+    @State private var height = CellHeight()
 
     private var selected: Bool { cell.isSelected || cell.isMarked }
     private var editing: Bool { cell.isEditing }
@@ -514,13 +551,18 @@ private struct CellView: View {
         HStack(alignment: .top, spacing: 8 * zoom) {
             VStack(alignment: .trailing, spacing: 6 * zoom) {
                 CellGutter(cell: cell, hovering: hovering) { notebook.run([cell]) }
-                if cell.heading != nil, hovering || cell.isCollapsed {
+                if cell.heading != nil {
+                    // Seen with the pointer over the cell, but always there for VoiceOver.
+                    let shown = hovering || cell.isCollapsed
                     Button { notebook.toggleCollapsed(cell) } label: {
                         Image(systemName: cell.isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.system(size: 10 * zoom, weight: .semibold)).foregroundStyle(.secondary)
+                            .font(.system(size: 10 * zoom, weight: .semibold))
+                            // Not opacity, which takes it from VoiceOver too.
+                            .foregroundStyle(shown ? AnyShapeStyle(.secondary) : AnyShapeStyle(.clear))
                             .frame(width: 20 * zoom, height: 18 * zoom).contentShape(.rect)
                     }
                     .buttonStyle(.borderless)
+                    .allowsHitTesting(shown)
                     .help(cell.isCollapsed ? "Show the cells under this heading" : "Fold the cells under this heading away")
                     .accessibilityLabel(cell.isCollapsed ? "Show section" : "Fold section")
                 }
@@ -550,14 +592,15 @@ private struct CellView: View {
             }
         }
         .padding(8 * zoom)
-        .background(background, in: .rect(cornerRadius: 12 * zoom))
+        .background(background, in: .rect(cornerRadius: Theme.Radius.card * zoom))
+        .background { if cell.isSelected { SelectedCellMark() } }
         .overlay {
-            RoundedRectangle(cornerRadius: 12 * zoom)
-                .strokeBorder(Theme.accent.opacity(selected && !editing ? 0.45 : 0))
+            RoundedRectangle(cornerRadius: Theme.Radius.card * zoom)
+                .strokeBorder(Theme.accent.opacity(selected && !editing ? strength.selectedBorder : 0))
         }
         .contentShape(.rect)
         .onTapGesture(perform: select)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height.value = $0 }
         .onDrop(of: [CellDrag.type], delegate: CellDrop(notebook: notebook, cell: cell, height: height, above: $dropAbove))
         .overlay(alignment: dropAbove == true ? .top : .bottom) {
             if dropAbove != nil {
@@ -604,6 +647,9 @@ private struct CellView: View {
                 }
             }
             Button(several ? "Merge Cells" : "Merge with Cell Below") { act { notebook.mergeSelected() } }
+            if cell.heading != nil {
+                Button(cell.isCollapsed ? "Show Section" : "Fold Section") { notebook.toggleCollapsed(cell) }
+            }
             Divider()
             Button("Move Up") { act { notebook.moveSelected(by: -1) } }
             Button("Move Down") { act { notebook.moveSelected(by: 1) } }
@@ -612,7 +658,44 @@ private struct CellView: View {
             Button(several ? "Delete Cells" : "Delete Cell", role: .destructive) { act { notebook.deleteSelected() } }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(cell.kind.rawValue.capitalized) cell")
+        // The state is in the label, as a group of views has no value that VoiceOver reads.
+        .accessibilityLabel([accessibilityName, accessibilityState].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityActions {
+            // What the gutter, the menu and the keys do, for VoiceOver.
+            if cell.kind == .code { Button("Run Cell") { notebook.run([cell]) } }
+            Button("Edit Cell") { notebook.edit(cell) }
+            if cell.heading != nil {
+                Button(cell.isCollapsed ? "Show Section" : "Fold Section") { notebook.toggleCollapsed(cell) }
+            }
+            Button("Move Up") { act { notebook.moveSelected(by: -1) } }
+            Button("Move Down") { act { notebook.moveSelected(by: 1) } }
+            Button("Delete Cell") { act { notebook.deleteSelected() } }
+        }
+        .accessibilityFocused(voiceOver, equals: cell.id)
+    }
+
+    /// Such as "Markdown cell 3, Results".
+    private var accessibilityName: String {
+        let name = "\(cell.kind.rawValue.capitalized) cell \(number)"
+        return cell.heading != nil ? "\(name), \(cell.headingTitle)" : name
+    }
+
+    /// How it ran, and what is folded under it.
+    private var accessibilityState: String {
+        var parts: [String] = []
+        if cell.kind == .code {
+            switch cell.run {
+            case .running: parts.append("Running")
+            case .queued: parts.append("Waiting to run")
+            case .none: parts.append(cell.executionCount.map { "Ran as number \($0)" } ?? "Not run")
+            }
+        }
+        if cell.isCollapsed, cell.heading != nil {
+            let count = notebook.hiddenCount(under: cell)
+            parts.append(count == 1 ? "1 cell folded away" : "\(count) cells folded away")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func insertBelow() {
@@ -640,9 +723,12 @@ private struct CellView: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
     }
 
+    /// Stronger under Increase Contrast.
+    private var strength: Theme.Strength { Theme.Strength(contrast) }
+
     private var background: Color {
-        if selected, !editing { return Theme.accent.opacity(0.10) }
-        return hovering && !editing ? Color.primary.opacity(0.04) : .clear
+        if selected, !editing { return Theme.accent.opacity(strength.selectedFill) }
+        return hovering && !editing ? Color.primary.opacity(strength.hoverFill) : .clear
     }
 
     private var editor: some View {
@@ -650,12 +736,13 @@ private struct CellView: View {
                    family: CodeFont.shared.family,
                    marks: notebook.finder.marks(in: FindPlace(cell: cell.id)),
                    breakpoints: notebook.debugger.lines(in: cell),
-                   stoppedLine: notebook.debugger.frame.flatMap { $0.cell == cell.id ? $0.line : nil },
-                   lineNumbers: lineNumbers, marksErrors: marksErrors, showsMagic: cell.showsMagic)
-            .background(Theme.fill, in: .rect(cornerRadius: 8 * zoom))
+                   stoppedLine: notebook.debugger.stoppedLine(in: cell),
+                   lineNumbers: lineNumbers, marksErrors: marksErrors, showsMagic: cell.showsMagic,
+                   label: "\(cell.kind == .code ? "Code" : "Text") of cell \(number)")
+            .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.well * zoom))
             .overlay {
-                RoundedRectangle(cornerRadius: 8 * zoom)
-                    .strokeBorder(editing ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: editing ? 2 : 1)
+                RoundedRectangle(cornerRadius: Theme.Radius.well * zoom)
+                    .strokeBorder(editing ? Theme.accent.opacity(0.6) : Color.primary.opacity(strength.line), lineWidth: editing ? 2 : 1)
             }
             .overlay(alignment: .topTrailing) {
                 if cell.kind == .code, SQL.isSQLCell(cell.source) { sqlBadge.padding(5 * zoom) }
@@ -690,6 +777,7 @@ private struct CellView: View {
             } else {
                 MarkdownView(source: cell.source, place: FindPlace(cell: cell.id), finder: notebook.finder)
                     .environment(\.markdownImages, MarkdownImages(folder: notebook.url.deletingLastPathComponent(), attachments: cell.attachments))
+                    .modifier(AtRestZoom())
             }
         }
         .padding(.vertical, 6 * zoom)
@@ -700,10 +788,45 @@ private struct CellView: View {
 
     @ViewBuilder private var results: some View {
         ForEach(cell.items) { item in
-            OutputView(item: item, click: select, place: FindPlace(cell: cell.id, output: item.id), finder: notebook.finder).padding(.horizontal, 6 * zoom)
+            OutputView(item: item, click: select, place: FindPlace(cell: cell.id, output: item.id), finder: notebook.finder)
+                .modifier(AtRestZoom()).padding(.horizontal, 6 * zoom)
         }
         .environment(\.cell, cell.id)
         if let input = cell.input { InputField(request: input) { notebook.answer(cell, $0) } }
+    }
+}
+
+/// Output and text take their sizes from the zoom the page comes to rest at, and are scaled on the way there:
+/// styling all of them again at each step of a pinch was too slow. At rest they are as they would be without this.
+private struct AtRestZoom: ViewModifier {
+    @Environment(\.zoom) private var zoom
+    @Environment(\.restingZoom) private var resting
+
+    func body(content: Content) -> some View {
+        let rest = resting ?? zoom
+        // The same views whatever the scale, so that web pages and editors are kept.
+        Scaled(scale: zoom / rest) {
+            content.environment(\.zoom, rest).scaleEffect(zoom / rest, anchor: .topLeading)
+        }
+    }
+
+    /// Lays its content out smaller by the scale, and takes the room it takes scaled.
+    private struct Scaled: Layout {
+        let scale: CGFloat
+
+        private func inner(_ proposal: ProposedViewSize) -> ProposedViewSize {
+            ProposedViewSize(width: proposal.width.map { $0 / scale }, height: proposal.height.map { $0 / scale })
+        }
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            guard let view = subviews.first else { return .zero }
+            let size = view.sizeThatFits(inner(proposal))
+            return CGSize(width: size.width * scale, height: size.height * scale)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: inner(proposal))
+        }
     }
 }
 
@@ -778,6 +901,7 @@ private struct InputField: View {
     let submit: (String) -> Void
     @State private var focused = false
     @Environment(\.zoom) private var zoom
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         HStack(spacing: 8 * zoom) {
@@ -786,10 +910,10 @@ private struct InputField: View {
         }
         .font(Font(Theme.code(zoom)))
         .padding(.horizontal, 10 * zoom).padding(.vertical, 8 * zoom)
-        .background(Theme.fill, in: .rect(cornerRadius: 8))
+        .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.well))
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(focused ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: focused ? 2 : 1)
+            RoundedRectangle(cornerRadius: Theme.Radius.well)
+                .strokeBorder(focused ? Theme.accent.opacity(0.6) : Color.primary.opacity(Theme.Strength(contrast).line), lineWidth: focused ? 2 : 1)
         }
         // A click beside the text must not select the cell behind it.
         .contentShape(.rect)

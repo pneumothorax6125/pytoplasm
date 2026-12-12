@@ -47,7 +47,7 @@ public struct CommandKeys {
         case "r": notebook.setKindOfSelected(.raw)
         case "1", "2", "3", "4", "5", "6": notebook.setHeading(Int(key)!, of: cell)
         case "z": notebook.undo()
-        case "s": notebook.save()
+        case "s": notebook.saveSoon()
         case "d", "i":
             if !twice { first = (key, now) }
             else if key == "d" { notebook.deleteSelected() }

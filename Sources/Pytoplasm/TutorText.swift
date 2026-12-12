@@ -27,6 +27,7 @@ struct TutorText: NSViewRepresentable {
 
 /// The text, above the glass of the question's bubble.
 final class TutorTextBox: NSView, AccentFollowing {
+    /// Dark enough for the question's white text.
     func accentChanged() { glass.tintColor = Theme.accentNS }
 
     let text = TutorTextView.make()
@@ -61,6 +62,8 @@ final class TutorTextView: NSTextView {
 
     private var pieces: [(piece: Piece, length: Int)] = []
     private var source: (question: String, answer: String)?
+    /// The answer grows while it arrives: only its new part is parsed.
+    private var stream = MarkdownStream()
     private var zoom: CGFloat = 1
     private var family = ""
     private var measured: (width: CGFloat, height: CGFloat)?
@@ -97,7 +100,7 @@ final class TutorTextView: NSTextView {
         source = (question, answer)
         self.zoom = zoom
         self.family = family
-        let new = [.question(question)] + MarkdownBlock.parse(answer).map { Piece.block($0) }
+        let new = [.question(question)] + stream.blocks(answer).map { Piece.block($0) }
         let same = restyled ? 0 : zip(pieces, new).prefix { $0.piece == $1 }.count
         let start = pieces.prefix(same).reduce(0) { $0 + $1.length }
         let tail = NSMutableAttributedString()

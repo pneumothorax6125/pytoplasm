@@ -7,6 +7,10 @@ import SwiftUI
 struct FindBar: View {
     @Bindable var finder: NotebookFinder
     private static let fieldWidth: CGFloat = 170
+    /// Which field has the keyboard, for the rim that stands in for AppKit's focus ring.
+    @State private var focused: Field?
+
+    private enum Field { case find, replace }
 
     var body: some View {
         GlassEffectContainer {
@@ -33,23 +37,22 @@ struct FindBar: View {
                 // The count takes its room from the field, so the bar keeps one width.
                 HStack(spacing: 6) {
                     FindField(label: "Find in Notebook", text: $finder.query, request: finder.focusRequests, claimFocus: finder.claimFocus,
-                              submit: { if $0 { finder.previous() } else { finder.next() } }, close: finder.close)
+                              submit: { if $0 { finder.previous() } else { finder.next() } }, close: finder.close,
+                              focus: { focus(.find, $0) })
                     if !finder.summary.isEmpty {
-                        Text(finder.summary).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                        Text(finder.summary).font(.system(size: Theme.size(11)).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     }
                 }
-                .frame(width: Self.fieldWidth)
-                Button { finder.matchCase.toggle() } label: {
-                    Text("Aa").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(finder.matchCase ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.secondary))
-                        .frame(width: 24, height: 24)
-                        .background(Theme.accent.opacity(finder.matchCase ? 0.18 : 0), in: .circle)
-                        .contentShape(.circle)
+                .frame(width: Theme.size(Self.fieldWidth))
+                .modifier(FieldRim(on: focused == .find))
+                Toggle(isOn: $finder.matchCase) {
+                    Text("Aa").font(.system(size: Theme.size(11), weight: .semibold))
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.button)
+                .buttonBorderShape(.circle)
+                .tint(Theme.accent)
                 .help("Match Case")
                 .accessibilityLabel("Match Case")
-                .accessibilityAddTraits(finder.matchCase ? .isSelected : [])
                 button("Find Previous", "chevron.up") { finder.previous() }
                 button("Find Next", "chevron.down") { finder.next() }
                 button("Close Find", "xmark", enabled: true) { finder.close() }
@@ -58,29 +61,68 @@ struct FindBar: View {
 
     private var replaceRow: some View {
         HStack(spacing: 2) {
-            Color.clear.frame(width: 24, height: 24)
-            FindField(label: "Replace in Code", text: $finder.replacement, submit: { _ in finder.replace() }, close: finder.close)
-                .frame(width: Self.fieldWidth)
+            Color.clear.frame(width: Theme.size(24), height: Theme.size(24))
+            FindField(label: "Replace in Code", text: $finder.replacement, submit: { _ in finder.replace() }, close: finder.close,
+                      focus: { focus(.replace, $0) })
+                .frame(width: Theme.size(Self.fieldWidth))
+                .modifier(FieldRim(on: focused == .replace))
             Button("Replace") { finder.replace() }.disabled(!finder.canReplace).padding(.trailing, 6)
             Button("All") { finder.replaceAll() }.disabled(!finder.canReplaceAll).help("Replace every match in code cells")
         }
         .buttonStyle(.borderless)
-        .font(.system(size: 12, weight: .medium))
+        .font(.system(size: Theme.size(12), weight: .medium))
         .tint(Theme.accent)
+    }
+
+    private func focus(_ field: Field, _ has: Bool) {
+        if has { focused = field } else if focused == field { focused = nil }
     }
 
     private func button(_ title: String, _ symbol: String, enabled: Bool? = nil, action: @escaping () -> Void) -> some View {
         let enabled = enabled ?? !finder.matches.isEmpty
         return Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: Theme.size(11), weight: .semibold))
                 .foregroundStyle(Theme.accent.opacity(enabled ? 1 : 0.35))
-                .frame(width: 24, height: 24).contentShape(.circle)
+                .frame(width: Theme.size(24), height: Theme.size(24)).contentShape(.circle)
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .help(title)
         .accessibilityLabel(title)
+    }
+}
+
+/// The keyboard's place in a field whose focus ring is gone: the accent's rim, as on the app's other fields.
+struct FieldRim: ViewModifier {
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if on {
+                RoundedRectangle(cornerRadius: Theme.Radius.chip)
+                    .strokeBorder(Theme.accent.opacity(0.6), lineWidth: 2)
+                    .padding(.horizontal, -4).padding(.vertical, -2)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// A text field that says when it takes the keyboard and when it gives it up.
+/// Not controlTextDidBeginEditing: that comes with the first key typed, not with the click.
+final class FocusReportingField: NSTextField {
+    var focusChanged: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { focusChanged?(true) }
+        return took
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusChanged?(false)
     }
 }
 
@@ -95,15 +137,20 @@ private struct FindField: NSViewRepresentable {
     /// Return was pressed, with Shift or without.
     let submit: (Bool) -> Void
     let close: () -> Void
+    /// The field took the keyboard, or gave it up.
+    var focus: (Bool) -> Void = { _ in }
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = FocusReportingField()
+        // Later, as the field takes the keyboard during a SwiftUI update.
+        field.focusChanged = { [weak coordinator = context.coordinator] has in
+            DispatchQueue.main.async { coordinator?.parent.focus(has) }
+        }
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
-        field.font = .systemFont(ofSize: 13)
         field.placeholderString = label
         field.setAccessibilityLabel(label)
         field.delegate = context.coordinator
@@ -113,6 +160,9 @@ private struct FindField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        // Here, so that it follows the Mac's text size while the bar is open, as the bar around it does.
+        let size = 13 * SystemText.shared.scale
+        if field.font?.pointSize != size { field.font = .systemFont(ofSize: size) }
         if field.stringValue != text { field.stringValue = text }
         guard claimFocus?() == true else { return }
         // Not during a SwiftUI update.

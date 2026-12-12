@@ -234,63 +234,329 @@ public struct TerminalBuffer {
     }
 }
 
+/// Printed text as a terminal leaves it: text written over is gone, as JupyterLab saves it. Shown, it looks
+/// the same as the text that came. Very long output keeps its start and its end, and says how much is left out.
+struct KeptText {
+    /// How much is kept of the start, and as much again of the end.
+    static let limit = (lines: 5_000, characters: 500_000)
+    /// How much is kept at each end of a very long line.
+    static let lineLimit = 10_000
+
+    /// Whole lines, each with its line break: the start, a line that says how many are left out, then the end.
+    private var lines: [JSON] = []
+    private var head = 0, headCharacters = 0
+    private var left = 0, tailCharacters = 0
+    private var hasLongLine = false
+    private var line = Line()
+    /// UTF-8 bytes that came since the last cut.
+    private var since = 0
+
+    /// The line being written. Escape sequences are kept with the letter they come before.
+    private struct Line {
+        var scalars: [Unicode.Scalar] = []
+        var before: [Int: String] = [:]
+        /// Those after the last letter written.
+        var after = ""
+        var column = 0
+        /// A sequence that has not all come yet.
+        var escape: [Unicode.Scalar] = []
+        /// Something came that shows the line break before, even if it shows nothing itself.
+        var begun = false
+
+        var isClear: Bool { scalars.isEmpty && column == 0 && after.isEmpty && escape.isEmpty && !begun }
+        var isEmpty: Bool { scalars.isEmpty && after.isEmpty }
+
+        /// As `TerminalBuffer` takes it. Returns whether the line ended.
+        mutating func take(_ scalar: Unicode.Scalar) -> Bool {
+            if !escape.isEmpty {
+                if escape.count == 1, scalar != "[" {
+                    // Not a sequence: the escape is not shown, and does nothing.
+                    escape = []
+                } else {
+                    escape.append(scalar)
+                    guard escape.count > 2, (0x40...0x7E).contains(scalar.value) || escape.count > 64 else { return false }
+                    if scalar == "K" {
+                        begun = true
+                        erase(String(String.UnicodeScalarView(escape[2..<(escape.count - 1)])))
+                    } else {
+                        after += String(String.UnicodeScalarView(escape))
+                    }
+                    escape = []
+                    return false
+                }
+            }
+            switch scalar {
+            case "\u{1B}": escape = [scalar]
+            case "\n": return true
+            case "\r":
+                begun = true
+                column = 0
+            case "\u{8}":
+                begun = true
+                column = max(0, column - 1)
+            default:
+                if !after.isEmpty {
+                    before[column, default: ""] += after
+                    after = ""
+                }
+                if column < scalars.count { scalars[column] = scalar } else { scalars.append(scalar) }
+                column += 1
+            }
+            return false
+        }
+
+        private mutating func erase(_ body: String) {
+            // 0 erases to the end of the line, 1 to its start, 2 all of it. Colors set on the way still count.
+            if body != "1", column < scalars.count {
+                for index in column..<scalars.count { if let escape = before.removeValue(forKey: index) { after += escape } }
+                scalars.removeSubrange(column...)
+            }
+            if body == "1" || body == "2" {
+                for index in 0..<min(column, scalars.count) { scalars[index] = " " }
+            }
+        }
+
+        /// With `cursor`, also what puts the next letter where it goes.
+        func text(cursor: Bool) -> String {
+            var text = cursor && begun && scalars.isEmpty ? "\r" : ""
+            text.reserveCapacity(scalars.count)
+            for (index, scalar) in scalars.enumerated() {
+                if let escape = before[index] { text += escape }
+                text.unicodeScalars.append(scalar)
+            }
+            text += after
+            if cursor {
+                text += String(repeating: "\u{8}", count: scalars.count - column)
+                text.unicodeScalars.append(contentsOf: escape)
+            }
+            return text
+        }
+
+        /// Keeps the ends of a very long line, and says how much is left out between.
+        mutating func cut() {
+            let keep = KeptText.lineLimit
+            guard scalars.count > 2 * keep + 64 else { return }
+            let middle = keep..<(scalars.count - keep)
+            var count = middle.count
+            // A line cut before is counted from what was left out then.
+            let old = String(String.UnicodeScalarView(scalars[middle]))
+            if let earlier = old.firstMatch(of: #/ … (\d+) characters not kept … /#), let number = Int(earlier.1) {
+                count += number - earlier.0.unicodeScalars.count
+            }
+            let marker = Array(" … \(count) characters not kept … ".unicodeScalars)
+            var moved: [Int: String] = [:]
+            for (index, escape) in before where index < middle.lowerBound || index >= middle.upperBound {
+                moved[index < middle.lowerBound ? index : index - middle.count + marker.count] = escape
+            }
+            before = moved
+            scalars.replaceSubrange(middle, with: marker)
+            if column >= middle.upperBound {
+                column -= middle.count - marker.count
+            } else if column > middle.lowerBound {
+                column = middle.lowerBound + marker.count
+            }
+        }
+    }
+
+    /// The nbformat lines.
+    var json: [JSON] { line.isEmpty ? lines : lines + [.string(line.text(cursor: false))] }
+
+    /// What shows as all of it, and leaves the next text to go where it would have gone.
+    var text: String {
+        var text = ""
+        text.reserveCapacity(headCharacters + tailCharacters + line.scalars.count + 64)
+        for line in lines { text += line.string ?? "" }
+        return text + line.text(cursor: true)
+    }
+
+    /// Returns whether what was kept was cut short, rather than only added to.
+    mutating func feed(_ text: String) -> Bool {
+        since += text.utf8.count
+        var text = text
+        text.withUTF8 { bytes in
+            var i = 0
+            while i < bytes.count {
+                if line.isClear {
+                    // Whole plain lines, taken at once.
+                    var j = i, end = -1
+                    while j < bytes.count {
+                        let byte = bytes[j]
+                        if byte == 0x0A { end = j } else if byte == 0x0D || byte == 0x08 || byte == 0x1B { break }
+                        j += 1
+                    }
+                    if end >= 0 {
+                        var start = i
+                        for k in i...end where bytes[k] == 0x0A {
+                            add(String(decoding: UnsafeBufferPointer(rebasing: bytes[start...k]), as: UTF8.self))
+                            start = k + 1
+                        }
+                        i = end + 1
+                        continue
+                    }
+                }
+                let scalar: Unicode.Scalar
+                let lead = bytes[i]
+                if lead < 0x80 {
+                    scalar = Unicode.Scalar(lead)
+                    i += 1
+                } else {
+                    // A Swift string is always valid UTF-8.
+                    let count = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4
+                    var value = UInt32(lead) & (0xFF >> UInt32(count + 1))
+                    for next in 1..<count { value = value << 6 | UInt32(bytes[i + next] & 0x3F) }
+                    scalar = Unicode.Scalar(value) ?? "\u{FFFD}"
+                    i += count
+                }
+                if line.take(scalar) {
+                    add(line.text(cursor: false) + "\n")
+                    line = Line()
+                }
+            }
+        }
+        return cutIfLong()
+    }
+
+    private mutating func add(_ text: String) {
+        let size = text.utf8.count
+        if size > 2 * Self.lineLimit { hasLongLine = true }
+        if head == lines.count, head < Self.limit.lines, headCharacters < Self.limit.characters {
+            head += 1
+            headCharacters += size
+        } else {
+            tailCharacters += size
+        }
+        lines.append(.string(text))
+    }
+
+    private mutating func cutIfLong() -> Bool {
+        let first = head + (left > 0 ? 1 : 0)
+        let tail = lines.count - first
+        guard tail > Self.limit.lines || tailCharacters > Self.limit.characters || hasLongLine
+                || line.scalars.count > 2 * Self.lineLimit + 64 else { return false }
+        // A cut costs what is kept, so it waits until about half as much again has come.
+        guard since >= (headCharacters + tailCharacters + line.scalars.count) / 2 else { return false }
+        since = 0
+        if hasLongLine {
+            hasLongLine = false
+            for index in lines.indices where index != head || left == 0 {
+                guard let text = lines[index].string, text.utf8.count > 2 * Self.lineLimit else { continue }
+                var long = Line()
+                for scalar in text.unicodeScalars.dropLast() { _ = long.take(scalar) }
+                long.cut()
+                let new = long.text(cursor: false) + "\n"
+                if index < head { headCharacters += new.utf8.count - text.utf8.count } else { tailCharacters += new.utf8.count - text.utf8.count }
+                lines[index] = .string(new)
+            }
+        }
+        line.cut()
+        var drop = 0, dropped = 0
+        while drop < tail - 1, tail - drop > Self.limit.lines || tailCharacters - dropped > Self.limit.characters {
+            dropped += lines[first + drop].string?.utf8.count ?? 0
+            drop += 1
+        }
+        if drop > 0 {
+            lines.removeSubrange(first..<(first + drop))
+            tailCharacters -= dropped
+            left += drop
+            let marker = JSON.string("… \(left) \(left == 1 ? "line" : "lines") not kept …\n")
+            if first > head { lines[head] = marker } else { lines.insert(marker, at: head) }
+        }
+        return true
+    }
+}
+
 /// Printed output. It grows without its earlier text being touched, and without updating any SwiftUI view:
 /// the view that shows it listens here instead.
 @MainActor
 public final class StreamText {
-    public private(set) var chunks: [String]
+    /// Where a reader is. Each reader keeps its own.
+    public struct Place {
+        fileprivate var cuts = -1, count = 0
+        public init() {}
+        fileprivate init(cuts: Int, count: Int) { (self.cuts, self.count) = (cuts, count) }
+    }
+
+    /// Pieces since the last cut that a reader may not have had yet.
+    private(set) var chunks: [String] = []
+    /// Pieces since the last cut that every reader that listens has had.
+    private var forgotten = 0
+    /// Times what is kept was cut short. A reader from before starts again.
+    private var cuts = 0
+    private var kept = KeptText()
     /// Whether it grew since the notebook was opened.
     public private(set) var live = false
     let name: JSON?
     private var raw: JSON
-    private var stale = false
     private var listeners: [ObjectIdentifier: () -> Void] = [:]
+    private var places: [ObjectIdentifier: Place] = [:]
 
     init(_ raw: JSON) {
         self.raw = raw
         name = raw["name"]
-        chunks = [raw["text"]?.text ?? ""]
     }
 
     func append(_ text: String) {
         guard !text.isEmpty else { return }
-        chunks.append(text)
-        live = true
-        stale = true
+        var cut = false
+        if !live {
+            live = true
+            cut = kept.feed(raw["text"]?.text ?? "")
+            raw["text"] = nil
+        }
+        if kept.feed(text) || cut {
+            cuts += 1
+            chunks = []
+            forgotten = 0
+        } else {
+            chunks.append(text)
+            forget()
+        }
         listeners.values.forEach { $0() }
     }
 
     /// The nbformat output. A stream from a file is written back unchanged until it grows.
     var json: JSON {
-        if stale {
-            // Only what came since the last time is split into lines.
-            var tail = chunks[split...].joined()
-            if split == 0 {
-                lines = []
-            } else if let last = lines.last?.string, last.utf8.last != 0x0A {
-                tail = last + tail
-                lines.removeLast()
-            }
-            split = chunks.count
-            lines += JSON.lines(tail).array ?? []
-            raw["text"] = .array(lines)
-            stale = false
-        }
-        return raw
+        guard live else { return raw }
+        var json = raw
+        json["text"] = .array(kept.json)
+        return json
     }
 
-    private var lines: [JSON] = []
-    private var split = 0
+    /// All of it, as it came or as a terminal leaves it.
+    public var text: String { live ? kept.text : raw["text"]?.text ?? "" }
+
+    /// What a reader has not had yet. When `fresh`, it is all of it, and what the reader had before goes.
+    public func unread(_ place: inout Place, by reader: AnyObject) -> (text: String, fresh: Bool)? {
+        let end = forgotten + chunks.count
+        let had = place
+        place = Place(cuts: cuts, count: end)
+        places[ObjectIdentifier(reader)] = place
+        defer { forget() }
+        guard had.cuts == cuts, had.count >= forgotten else { return (text, true) }
+        return had.count < end ? (chunks[(had.count - forgotten)...].joined(), false) : nil
+    }
+
+    /// Pieces every reader that listens has had are not kept twice.
+    private func forget() {
+        let had = listeners.keys.map { places[$0].map { $0.cuts == cuts ? $0.count : .max } ?? .max }.min() ?? .max
+        let count = min(had, forgotten + chunks.count) - forgotten
+        guard count > 0 else { return }
+        chunks.removeFirst(count)
+        forgotten += count
+    }
 
     private var buffer = TerminalBuffer()
-    private var consumed = 0
+    private var shown = Place()
     private let shownSoFar = NSMutableString()
 
-    /// The text as it is shown. Each call costs only what was added since the last.
+    /// The text as it is shown. Each call costs only what was added since the last, unless it was cut short.
     var shownText: NSString {
-        if consumed < chunks.count {
-            let edit = buffer.feed(chunks[consumed...].joined())
-            consumed = chunks.count
+        if let (text, fresh) = unread(&shown, by: self) {
+            if fresh {
+                buffer = TerminalBuffer()
+                shownSoFar.setString("")
+            }
+            let edit = buffer.feed(text)
             shownSoFar.replaceCharacters(in: NSRange(location: edit.keep, length: shownSoFar.length - edit.keep),
                                          with: edit.runs.map(\.text).joined())
         }
@@ -298,7 +564,11 @@ public final class StreamText {
     }
 
     public func listen(_ owner: AnyObject, _ action: @escaping () -> Void) { listeners[ObjectIdentifier(owner)] = action }
-    public func stopListening(_ owner: AnyObject) { listeners[ObjectIdentifier(owner)] = nil }
+
+    public func stopListening(_ owner: AnyObject) {
+        listeners[ObjectIdentifier(owner)] = nil
+        places[ObjectIdentifier(owner)] = nil
+    }
 }
 
 /// One output of a cell.
@@ -326,8 +596,17 @@ public final class CellOutput: Identifiable {
     /// Whether it is HTML that would do something by itself: a script, a frame, or code on an event.
     public var hasScript: Bool {
         guard case .html(let html) = shown else { return false }
-        return Self.hasScript(html)
+        if let cachedScript { return cachedScript }
+        scriptChecks += 1
+        let found = Self.hasScript(html)
+        cachedScript = found
+        return found
     }
+
+    @ObservationIgnored private var cachedScript: Bool?
+
+    /// How often the HTML was looked through, for tests.
+    @ObservationIgnored private(set) var scriptChecks = 0
 
     nonisolated(unsafe) private static let active = #/<\s*(script|iframe|object|embed)\b|\son[a-z]+\s*=|javascript:/#.ignoresCase()
 
@@ -390,6 +669,7 @@ public final class CellOutput: Identifiable {
 
     func replace(data: JSON?, metadata: JSON?) {
         cachedShown = nil
+        cachedScript = nil
         value["data"] = data
         value["metadata"] = metadata
     }

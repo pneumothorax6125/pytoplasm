@@ -80,6 +80,26 @@ final class FindTests: XCTestCase {
         finder.refresh(); XCTAssertEqual(finder.matches.count, 1)
     }
 
+    func testSearchingAgainDoesNotRemakeUnchangedText() {
+        let cell = notebook.cells[0]
+        notebook.setKind(.markdown, of: cell)
+        notebook.setSource("some **needle**", of: cell)
+        cell.rendered = true
+        let code = notebook.insert(at: 1, source: "x")
+        code.apply(display(["text/markdown": .string("a *needle*")]))
+        code.apply(.output(.dict(["output_type": .string("error"), "ename": .string("E"), "evalue": .string(""),
+                                  "traceback": .array([.string("\u{1B}[0;31mneedle\u{1B}[0m")])])))
+        find("needle")
+        XCTAssertEqual(finder.matches.count, 3)
+        let made = finder.made
+        finder.refresh()
+        XCTAssertEqual(finder.made, made, "nothing changed, so nothing is parsed again")
+        notebook.setSource("more needle", of: cell)
+        finder.refresh()
+        XCTAssertEqual(finder.made, made + 1, "only the changed cell")
+        XCTAssertEqual(finder.matches.count, 3)
+    }
+
     func testNewOutputIsFoundAndCurrentStays() async throws {
         let cell = notebook.cells[0]
         cell.apply(stream("hit hit\n"))
@@ -271,6 +291,69 @@ final class FindTests: XCTestCase {
         finder.query = "cell99"
         try await settle()
         XCTAssertGreaterThan(page.contentView.bounds.minY, here)
+    }
+
+    private func picture() throws -> NSBitmapImageRep {
+        let view = try XCTUnwrap(window.contentView)
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    /// Pixels that changed, outside the field itself, where its text and caret are drawn.
+    private func changed(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, around field: NSTextField) -> Int {
+        let view = window.contentView!
+        let inside = view.convert(field.bounds, from: field).insetBy(dx: -1, dy: -1)
+        let scale = CGFloat(a.pixelsWide) / view.bounds.width
+        var count = 0
+        for y in 0..<a.pixelsHigh {
+            for x in 0..<a.pixelsWide {
+                var point = NSPoint(x: CGFloat(x) / scale, y: CGFloat(y) / scale)
+                if !view.isFlipped { point.y = view.bounds.height - point.y }
+                if inside.contains(point) { continue }
+                if a.colorAt(x: x, y: y) != b.colorAt(x: x, y: y) { count += 1 }
+            }
+        }
+        return count
+    }
+
+    /// The field for Python's `input()` shows it has the keyboard as soon as it takes it, before a key is typed.
+    func testAnswerFieldShowsTheKeyboardBeforeTyping() async throws {
+        try await show()
+        notebook.cells[0].input = Cell.InputRequest(prompt: "Name?", password: false)
+        try await settle()
+        let field = try XCTUnwrap(views(NSTextField.self).first { $0.isEditable && $0.accessibilityLabel() == "Name?" })
+        window.makeFirstResponder(nil)
+        try await settle()
+        let none = try picture()
+        window.makeFirstResponder(field)
+        try await settle()
+        XCTAssertTrue(window.firstResponder === field.currentEditor())
+        XCTAssertGreaterThan(changed(none, try picture(), around: field), 20, "Nothing shows that the field has the keyboard")
+    }
+
+    /// With AppKit's focus ring gone, the field with the keyboard has to show it some other way.
+    func testFieldWithTheKeyboardShowsIt() async throws {
+        finder.showsReplace = true
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: FindBar(finder: finder).frame(width: 600, height: 200))
+        try await settle()
+        let fields = views(NSTextField.self).filter { $0.isEditable }
+        let find = try XCTUnwrap(fields.first { $0.placeholderString == "Find in Notebook" })
+        let replace = try XCTUnwrap(fields.first { $0.placeholderString == "Replace in Code" })
+
+        window.makeFirstResponder(nil)
+        try await settle()
+        let none = try picture()
+        window.makeFirstResponder(find)
+        try await settle()
+        let onFind = try picture()
+        XCTAssertGreaterThan(changed(none, onFind, around: find), 20, "Nothing shows that Find has the keyboard")
+        window.makeFirstResponder(replace)
+        try await settle()
+        let onReplace = try picture()
+        XCTAssertGreaterThan(changed(onFind, onReplace, around: replace), 20, "Nothing shows that Replace took the keyboard")
     }
 
     func testFieldTakesTheKeyboardAndReturnsIt() async throws {

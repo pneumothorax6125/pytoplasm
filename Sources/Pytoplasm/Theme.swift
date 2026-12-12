@@ -5,6 +5,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Scales everything on the notebook page. Real sizes rather than a transform, so text stays sharp.
     @Entry var zoom: CGFloat = 1
+    /// The zoom the page comes to rest at. Output takes its sizes from it, and is scaled on the way there. See `AtRestZoom`.
+    @Entry var restingZoom: CGFloat?
     /// Whether scripts in output that was saved in the notebook's file run: only in a notebook that is trusted.
     @Entry var runsSavedScripts = true
     /// Where the pictures of the Markdown being shown are found.
@@ -13,6 +15,17 @@ extension EnvironmentValues {
     @Entry var cell: UUID?
     /// The notebook's ipywidgets.
     @Entry var widgets: WidgetStore?
+}
+
+/// How things come and go: a slide, or under Reduce Motion a plain fade.
+struct Motion {
+    let reduced: Bool
+
+    var slides: Bool { !reduced }
+    /// Moving the page to a place: a jump under Reduce Motion.
+    var scroll: Animation? { reduced ? nil : .snappy(duration: 0.2) }
+
+    func slide(from edge: Edge) -> AnyTransition { slides ? .move(edge: edge).combined(with: .opacity) : .opacity }
 }
 
 /// Cell surfaces, plus the One Light / One Dark colors of Atom's themes.
@@ -40,6 +53,36 @@ enum Theme {
     static let desk = Color(nsColor: dynamic(0xEBEBED, 0x121213))
     static let fill = Color(nsColor: dynamic(0xF5F5F7, 0x28282A))
     static let line = Color.primary.opacity(0.08)
+
+    /// Corners by role, so that like things round alike.
+    enum Radius {
+        /// Small chips and rows: a key in Keyboard Shortcuts, a row on hover.
+        static let chip: CGFloat = 6
+        /// Wells cut into a surface: an editor, a code box, a field.
+        static let well: CGFloat = 8
+        /// A cell's card.
+        static let card: CGFloat = 12
+        /// Glass floating over the page: notices, the debugger. The least they are, as they are concentric with the window.
+        static let floating: CGFloat = 14
+    }
+
+    /// A glass shape over the page, concentric with the window's corners where it comes near them.
+    static let floatingShape = ConcentricRectangle(corners: .concentric(minimum: .fixed(Radius.floating)), isUniform: true)
+
+    /// A fixed text size, grown or shrunk with the text size chosen for the whole Mac, as the page is.
+    @MainActor static func size(_ points: CGFloat) -> CGFloat { points * SystemText.shared.scale }
+
+    /// How strong lines, fills and selection are: more so under Increase Contrast, read from `colorSchemeContrast`.
+    struct Strength {
+        let line: Double
+        let selectedFill: Double
+        let selectedBorder: Double
+        let hoverFill: Double
+
+        init(_ contrast: ColorSchemeContrast) {
+            (line, selectedFill, selectedBorder, hoverFill) = contrast == .increased ? (0.35, 0.2, 1, 0.08) : (0.08, 0.10, 0.45, 0.04)
+        }
+    }
     /// The code theme's keyword color, the one `def` is in.
     static let sql = Color(nsColor: color(.keyword))
     /// White over a dark page, black over a light one. Not `labelColor.withAlphaComponent`: that keeps the
@@ -141,4 +184,27 @@ enum Theme {
         }
         return out
     }
+}
+
+/// A text box as a well cut into its surface, not AppKit's grey bezel: one fill, one corner,
+/// and the accent's rim for the keyboard, as the focus ring is gone.
+struct FieldWell: ViewModifier {
+    let focused: Bool
+    /// For a search field, which is a capsule on the Mac.
+    var capsule = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .background(Theme.fill, in: shape)
+            .overlay {
+                shape.strokeBorder(focused ? Theme.accent.opacity(0.6) : Color.primary.opacity(Theme.Strength(contrast).line),
+                                   lineWidth: focused ? 2 : 1)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    /// A corner past half the height is drawn as half of it, so this is the capsule.
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: capsule ? 1000 : Theme.Radius.well) }
 }

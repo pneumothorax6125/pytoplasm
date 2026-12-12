@@ -58,19 +58,21 @@ final class AccentTests: XCTestCase {
         XCTAssertEqual(Array(rgb(Theme.selectionNS).prefix(3)), Array(rgb(.systemBlue).prefix(3)))
     }
 
-    func testCodeTakesTheColorsOfTheChosenTheme() {
-        let before = UserDefaults.standard.string(forKey: SyntaxTheme.key)
-        defer { UserDefaults.standard.set(before, forKey: SyntaxTheme.key) }
+    @MainActor func testCodeTakesTheColorsOfTheChosenTheme() {
+        let style = SyntaxStyle.shared, before = style.theme
+        defer { style.theme = before }
 
         UserDefaults.standard.removeObject(forKey: SyntaxTheme.key)
         XCTAssertEqual(SyntaxTheme.stored(), .one)
+        style.theme = .pierre
+        style.theme = .one
         XCTAssertEqual(rgb(Theme.color(.keyword)), [0xA6, 0x26, 0xA4, 255])
         XCTAssertEqual(rgb(Theme.color(.keyword), .darkAqua), [0xC6, 0x78, 0xDD, 255])
         XCTAssertEqual(rgb(Theme.color(.decorator)), rgb(Theme.color(.definition)), "One has a single color for both")
         XCTAssertEqual(rgb(Theme.text), [0x38, 0x3A, 0x42, 255])
 
         // The same color objects, asked again: the editor keeps them on its text.
-        UserDefaults.standard.set("pierre", forKey: SyntaxTheme.key)
+        style.theme = .pierre
         XCTAssertEqual(rgb(Theme.color(.keyword)), [0xD3, 0x2A, 0x61, 255])
         XCTAssertEqual(rgb(Theme.color(.keyword), .darkAqua), [0xFF, 0x67, 0x8D, 255])
         XCTAssertEqual(rgb(Theme.color(.string)), [0x19, 0x9F, 0x43, 255])
@@ -79,6 +81,19 @@ final class AccentTests: XCTestCase {
 
         UserDefaults.standard.set("solarized", forKey: SyntaxTheme.key)
         XCTAssertEqual(SyntaxTheme.stored(), .one, "A name that is no theme here")
+    }
+
+    @MainActor func testCodeColorsAreNotReadFromSettingsAtEachDrawing() {
+        let style = SyntaxStyle.shared, before = style.theme
+        defer { style.theme = before }
+        style.theme = .pierre
+        style.theme = .one
+        XCTAssertEqual(rgb(Theme.color(.keyword)), [0xA6, 0x26, 0xA4, 255])
+
+        // Kept by the app, not asked of the settings each time a color is drawn.
+        UserDefaults.standard.set("pierre", forKey: SyntaxTheme.key)
+        XCTAssertEqual(rgb(Theme.color(.keyword)), [0xA6, 0x26, 0xA4, 255])
+        UserDefaults.standard.set("one", forKey: SyntaxTheme.key)
     }
 
     func testTheIconTakesTheAccentWhereItIsMint() throws {
@@ -105,6 +120,15 @@ final class AccentTests: XCTestCase {
         let gray = try XCTUnwrap(DockIcon.tinted(icon, to: .systemGray, pixels: 30))
         let dull = try pixel(gray, 15)
         XCTAssertLessThan(dull.max()! - dull.min()!, 20, "Graphite has no color")
+    }
+
+    /// Lines, fills and selection are stronger when the Mac is set to Increase Contrast.
+    func testIncreaseContrastMakesLinesAndSelectionStronger() {
+        let standard = Theme.Strength(.standard), increased = Theme.Strength(.increased)
+        XCTAssertGreaterThan(increased.line, standard.line * 2)
+        XCTAssertGreaterThan(increased.selectedFill, standard.selectedFill)
+        XCTAssertGreaterThan(increased.selectedBorder, standard.selectedBorder)
+        XCTAssertGreaterThan(increased.hoverFill, standard.hoverFill)
     }
 
     func testEveryChoiceHasANameAndItsOwnColor() {

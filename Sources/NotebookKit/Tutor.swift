@@ -633,11 +633,11 @@ public final class Tutor {
         guard let exchange = exchanges.last, let index = conversations.firstIndex(where: { $0.id == current }) else { return }
         if index != conversations.count - 1 { conversations.append(conversations.remove(at: index)) }
         self.notebook = notebook
-        let cells = Self.describe(notebook)
+        let (cells, whole) = Self.described(notebook)
         // The selected cell is where they are.
         let own = notebook.cells.firstIndex { $0.id == notebook.selection }
         let context = cells + (own.map { "[The student is at cell \($0 + 1)]" } ?? "")
-        seen = notebook.cells.map { Seen(id: $0.id, source: $0.source, whole: cells.contains($0.source)) }
+        seen = zip(notebook.cells, whole).map { Seen(id: $0.id, source: $0.source, whole: $1) }
         pendingContext = context
         isBusy = true
         sent += 1
@@ -680,16 +680,52 @@ public final class Tutor {
 
     // MARK: What the tutor sees of the notebook
 
-    static func describe(_ notebook: Notebook) -> String {
-        var out = ""
-        for (index, cell) in notebook.cells.enumerated() {
-            out += "[Cell \(index + 1), \(cell.kind.rawValue)]\n\(clipped(cell.source, 20_000))\n"
-            let output = cell.items.map(text).filter { !$0.isEmpty }.joined(separator: "\n")
-            if !output.isEmpty { out += "[Output]\n\(clipped(output, 4_000))\n" }
-            out += "\n"
+    static func describe(_ notebook: Notebook) -> String { described(notebook).text }
+
+    /// Also whether each cell's source is in it whole.
+    static func described(_ notebook: Notebook) -> (text: String, whole: [Bool]) {
+        var out = "", length = 0
+        // Where each source is, counted in letters, if it is not clipped.
+        var sources: [Range<Int>?] = []
+        func add(_ piece: String) {
+            out += piece
+            length += piece.count
         }
-        if !notebook.sqlTables.isEmpty { out += "[Tables in the SQL database]\n" + notebook.sqlTables.joined(separator: "\n") + "\n\n" }
-        return clipped(out, 200_000)
+        for (index, cell) in notebook.cells.enumerated() {
+            add("[Cell \(index + 1), \(cell.kind.rawValue)]\n")
+            let start = length
+            add(clipped(cell.source, 20_000))
+            sources.append(isLong(cell.source, 20_000) ? nil : start..<length)
+            add("\n")
+            let output = output(cell.items, 4_000)
+            if !output.isEmpty { add("[Output]\n\(output)\n") }
+            add("\n")
+        }
+        if !notebook.sqlTables.isEmpty { add("[Tables in the SQL database]\n" + notebook.sqlTables.joined(separator: "\n") + "\n\n") }
+        let most = 200_000
+        guard length > most else { return (out, sources.map { $0 != nil }) }
+        let whole = sources.map { $0.map { $0.upperBound <= most / 2 || $0.lowerBound >= length - most / 2 } ?? false }
+        return (String(out.prefix(most / 2)) + "\n… (left out) …\n" + String(out.suffix(most / 2)), whole)
+    }
+
+    /// The outputs' text joined and clipped, without joining all of it.
+    private static func output(_ items: [CellOutput], _ most: Int) -> String {
+        let pieces = Array(items.map(text).filter { !$0.isEmpty }.map { [$0] }.joined(separator: ["\n"]))
+        var left = most + 1
+        for piece in pieces where left > 0 { left -= piece.prefix(left).count }
+        guard left <= 0 else { return pieces.joined() }
+        var head = "", tail: [Substring] = []
+        left = most / 2
+        for piece in pieces where left > 0 {
+            head += piece.prefix(left)
+            left -= piece.prefix(left).count
+        }
+        left = most / 2
+        for piece in pieces.reversed() where left > 0 {
+            tail.append(piece.suffix(left))
+            left -= tail.last!.count
+        }
+        return head + "\n… (left out) …\n" + tail.reversed().joined()
     }
 
     private static func text(_ item: CellOutput) -> String {
@@ -706,7 +742,9 @@ public final class Tutor {
 
     /// Keeps both ends: what went wrong is usually last.
     private static func clipped(_ text: String, _ most: Int) -> String {
-        guard text.utf8.count > most, text.count > most else { return text }
+        guard isLong(text, most) else { return text }
         return text.prefix(most / 2) + "\n… (left out) …\n" + text.suffix(most / 2)
     }
+
+    private static func isLong(_ text: String, _ most: Int) -> Bool { text.utf8.count > most && text.count > most }
 }

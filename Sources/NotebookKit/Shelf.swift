@@ -167,8 +167,8 @@ final class Shelf {
         do {
             let (url, relative) = try notebook(input["path"]?.string)
             return try with(url) { notebook in
-                let text = Tutor.describe(notebook)
-                known[relative] = notebook.cells.map { Known(source: $0.source, whole: text.contains($0.source)) }
+                let (text, whole) = Tutor.described(notebook)
+                known[relative] = zip(notebook.cells, whole).map { Known(source: $0.source, whole: $1) }
                 let count = notebook.cells.count
                 return ("The notebook \(Tutor.Made.name(relative)) has \(count) \(count == 1 ? "cell" : "cells"):\n\n\(text)", false)
             }

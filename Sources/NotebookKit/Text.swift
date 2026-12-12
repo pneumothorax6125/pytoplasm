@@ -22,9 +22,17 @@ public enum PythonHighlighter {
     private static func isDigit(_ c: UInt16) -> Bool { (48...57).contains(c) }
 
     public static func tokens(_ source: String) -> [(range: NSRange, token: Token)] {
-        let s = Array(source.utf16)
-        var out: [(NSRange, Token)] = []
-        var i = 0
+        var starts: [Int] = []
+        return scan(Array(source.utf16), from: 0, starts: &starts).tokens
+    }
+
+    /// Tokenizes from `from`, which is 0 or the start of a line outside any string, where nothing before it counts.
+    /// Adds the lines it then reaches outside strings to `starts`, and ends at the first of them `stop` accepts,
+    /// which it returns, or at the end.
+    static func scan(_ s: [UInt16], from: Int, starts: inout [Int],
+                     stop: (Int) -> Bool = { _ in false }) -> (tokens: [(range: NSRange, token: Token)], end: Int?) {
+        var out: [(range: NSRange, token: Token)] = []
+        var i = from
         var previousWord = ""
         func add(_ start: Int, _ token: Token) { out.append((NSRange(location: start, length: i - start), token)) }
 
@@ -76,10 +84,84 @@ public enum PythonHighlighter {
             } else {
                 i += 1
                 if "+-*/%=<>!&|^~@".utf16.contains(c) { add(start, .op) }
-                if c == 10 { previousWord = "" }
+                if c == 10 {
+                    previousWord = ""
+                    if stop(i) { return (out, i) }
+                    starts.append(i)
+                }
             }
         }
-        return out
+        return (out, nil)
+    }
+}
+
+/// A text's Python tokens, kept from one version to the next. An edit tokenizes again from the start of its line
+/// to the first line after it where the tokens fall in step with the old ones: usually just its own line.
+public struct PythonTokens {
+    public private(set) var tokens: [(range: NSRange, token: PythonHighlighter.Token)] = []
+    private var text: [UInt16] = []
+    /// The lines that begin outside strings, where tokenizing can start over. The first is 0.
+    private var starts = [0]
+    /// How many characters the last update or `inText` tokenized, for the tests.
+    public private(set) var tokenized = 0
+
+    public init() {}
+
+    public mutating func update(_ source: String) {
+        let new = Array(source.utf16)
+        // What changed: what is left between the beginning and the end both texts have.
+        let most = min(text.count, new.count)
+        var head = 0
+        while head < most, text[head] == new[head] { head += 1 }
+        var tail = 0
+        while tail < most - head, text[text.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        guard head < text.count || head < new.count else { return tokenized = 0 }
+        let shift = new.count - text.count, oldEnd = text.count - tail
+
+        let kept = starts[..<Self.first(in: starts) { $0 > head }]
+        let from = kept.last ?? 0
+        var found: [Int] = []
+        // In step again at a line after the change that also began outside strings before it.
+        let (middle, end) = PythonHighlighter.scan(new, from: from, starts: &found) { line in
+            line - shift >= oldEnd && Self.contains(starts, line - shift)
+        }
+        let before = tokens[..<Self.first(in: tokens) { $0.range.location >= from }]
+        var after: [(range: NSRange, token: PythonHighlighter.Token)] = [], later: [Int] = []
+        if let end {
+            after = tokens[Self.first(in: tokens) { $0.range.location >= end - shift }...]
+                .map { (NSRange(location: $0.range.location + shift, length: $0.range.length), $0.token) }
+            later = starts[Self.first(in: starts) { $0 >= end - shift }...].map { $0 + shift }
+        }
+        tokens = Array(before) + middle + after
+        starts = Array(kept) + found + later
+        text = new
+        tokenized = (end ?? new.count) - from
+    }
+
+    /// Whether something typed after the first `length` characters would be part of a string or a comment.
+    /// Tokenized from where its line, or the string it is in, begins.
+    public mutating func inText(before length: Int) -> Bool {
+        let from = starts[Self.first(in: starts) { $0 > length } - 1]
+        var found: [Int] = []
+        tokenized = length - from
+        guard let last = PythonHighlighter.scan(Array(text[from..<length]) + [32], from: 0, starts: &found).tokens.last
+        else { return false }
+        return (last.token == .string || last.token == .comment) && NSMaxRange(last.range) > length - from
+    }
+
+    /// The index of the first element `after` holds for, in a list where it holds for all after that one.
+    private static func first<T>(in list: some RandomAccessCollection<T>, _ after: (T) -> Bool) -> Int {
+        var low = 0, high = list.count
+        while low < high {
+            let mid = (low + high) / 2
+            if after(list[list.index(list.startIndex, offsetBy: mid)]) { high = mid } else { low = mid + 1 }
+        }
+        return low
+    }
+
+    private static func contains(_ list: [Int], _ value: Int) -> Bool {
+        let index = first(in: list) { $0 >= value }
+        return index < list.count && list[index] == value
     }
 }
 
@@ -169,7 +251,7 @@ public struct HTMLTable: Equatable, Sendable {
 }
 
 /// Markdown split into blocks. Inline styles are left to AttributedString.
-public enum MarkdownBlock: Equatable, Sendable {
+public enum MarkdownBlock: Hashable, Sendable {
     case heading(Int, String)
     case paragraph(String)
     case item(indent: Int, marker: String, text: String)
@@ -226,6 +308,15 @@ public enum MarkdownBlock: Equatable, Sendable {
         }
     }
 
+    /// How many pieces `shownTexts` has, without reading the inline Markdown.
+    public var shownCount: Int {
+        switch self {
+        case .heading, .paragraph, .quote, .item, .code: 1
+        case .table(let rows): rows.joined().count
+        case .rule, .math, .image: 0
+        }
+    }
+
     nonisolated(unsafe) private static let linkedImage = #/\[(!\[[^\]]*\]\([^)]*\))\]\([^)]*\)/#
     /// The address may be in angle brackets, which lets it have spaces.
     nonisolated(unsafe) private static let imageMark = #/!\[([^\]]*)\]\(\s*(?:<([^>]*)>|([^)\s]+))(?:\s+"([^"]*)")?\s*\)/#
@@ -271,7 +362,12 @@ public enum MarkdownBlock: Equatable, Sendable {
         return blocks
     }
 
+    /// For tests: how much text was parsed, and whether a text is in the cache.
+    nonisolated(unsafe) static var parsedLength = 0
+    static func isCached(_ source: String) -> Bool { cache.object(forKey: source as NSString) != nil }
+
     static func parseAfresh(_ source: String) -> [MarkdownBlock] {
+        parsedLength += source.utf8.count
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
         func flush() {
@@ -342,5 +438,43 @@ public enum MarkdownBlock: Equatable, Sendable {
         }
         flush()
         return blocks
+    }
+}
+
+/// Parses a text that grows, as an answer that arrives. What comes before a blank line where nothing is open
+/// is parsed once, and only the rest each time. Not in the shared cache, which would fill with its prefixes.
+public struct MarkdownStream {
+    private var settled = (text: "", blocks: [MarkdownBlock]())
+
+    public init() {}
+
+    public mutating func blocks(_ source: String) -> [MarkdownBlock] {
+        if !source.hasPrefix(settled.text) { settled = ("", []) }
+        let rest = source[source.utf8.index(source.startIndex, offsetBy: settled.text.utf8.count)...]
+        if let cut = Self.lastCut(rest) {
+            settled = (String(source[..<cut]), settled.blocks + MarkdownBlock.parseAfresh(String(rest[..<cut])))
+        }
+        return settled.blocks + MarkdownBlock.parseAfresh(String(source[source.utf8.index(source.startIndex, offsetBy: settled.text.utf8.count)...]))
+    }
+
+    /// After the last blank line outside code. Not past HTML, which the parse may join across lines.
+    private static func lastCut(_ text: Substring) -> String.Index? {
+        var fence: String?, cut: String.Index?
+        var start = text.startIndex
+        while let end = text.utf8[start...].firstIndex(of: UInt8(ascii: "\n")) {
+            // By scalars, so that a line keeps the return of a "\r\n", as the parse does.
+            let line = String(text.unicodeScalars[start..<end]).trimmingCharacters(in: .whitespaces)
+            start = text.utf8.index(after: end)
+            if let open = fence {
+                if line.hasPrefix(open) { fence = nil }
+            } else if line.hasPrefix("```") || line.hasPrefix("~~~") {
+                fence = String(line.prefix(3))
+            } else if line.isEmpty {
+                cut = start
+            } else if line.contains(#/<[A-Za-z\/!]/#) {
+                break
+            }
+        }
+        return cut
     }
 }

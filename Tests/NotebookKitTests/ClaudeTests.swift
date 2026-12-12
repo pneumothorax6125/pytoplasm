@@ -142,6 +142,23 @@ final class ClaudeTests: XCTestCase {
 
     // MARK: Claude Code
 
+    /// Many lines in one read, and a line split between reads. Each byte is looked at about once.
+    func testLineSplitter() {
+        var splitter = LineSplitter()
+        XCTAssertEqual(splitter.feed(Data("{\"a\":1}\n{\"b\"".utf8)), ["{\"a\":1}"])
+        XCTAssertEqual(splitter.feed(Data(":2}\n\n{\"c\":\"\u{2028}é\"}\n{\"d".utf8)), ["{\"b\":2}", "", "{\"c\":\"\u{2028}é\"}"])
+        XCTAssertEqual(splitter.finish(), "{\"d")
+        XCTAssertNil(splitter.finish())
+
+        let line = String(repeating: "x", count: 49) + "\n", count = 40_000
+        let start = ContinuousClock.now
+        let lines = splitter.feed(Data(String(repeating: line, count: count).utf8))
+        let took = ContinuousClock.now - start
+        XCTAssertEqual(lines.count, count)
+        XCTAssertEqual(lines.last, String(line.dropLast()))
+        XCTAssertLessThan(took, .milliseconds(300), "Two megabytes of lines took \(took)")
+    }
+
     func testArguments() throws {
         let url = URL(fileURLWithPath: "/a/My [odd] (1).ipynb")
         let profile = URL(fileURLWithPath: "/a/Learner Profile.md")
@@ -952,6 +969,34 @@ final class ClaudeTests: XCTestCase {
         notebook.moveSelected(by: -1)
         try await wait(tutor)
         XCTAssertEqual(notebook.cells.map(\.source), ["b = 1", "theirs"])
+    }
+
+    func testABigNotebookIsDescribedQuickly() async throws {
+        // Forty outputs of a million letters, and so many cells that not all of them are sent.
+        let big = JSON.dict(["output_type": .string("display_data"), "metadata": .dict([:]),
+                             "data": .dict(["text/plain": .string(String(repeating: "x", count: 1_000_000))])])
+        let cells = (0..<1000).map { index in JSON.dict([
+            "cell_type": .string("code"), "execution_count": .null, "id": .string(Cell.newID()), "metadata": .dict([:]),
+            "source": .string(String(repeating: "y = \(index)\n", count: 40)),
+            "outputs": .array(index == 0 ? Array(repeating: big, count: 40) : []),
+        ]) }
+        let url = folder.appendingPathComponent("Big.ipynb")
+        try JSON.dict(["cells": .array(cells), "metadata": .dict([:]), "nbformat": .int(4), "nbformat_minor": .int(5)]).serialized().write(to: url)
+        let notebook = try Notebook(url: url, root: folder, server: nil)
+        let described = Tutor.describe(notebook)
+        XCTAssertTrue(described.contains("[Output]\nxxx"))
+        XCTAssertTrue(described.contains("(left out)"))
+        // The last cell is sent whole, and one in the middle is not sent.
+        let fake = FakeClaude([FakeClaude.begins + [FakeClaude.call("theirs", ["cell": 1000]), FakeClaude.call("mine", ["cell": 500]),
+                                                    FakeClaude.result("Hi")]])
+        let tutor = Tutor(client: fake.client)
+        let start = ContinuousClock.now
+        tutor.ask("Q", in: notebook)
+        let took = ContinuousClock.now - start
+        try await wait(tutor)
+        XCTAssertEqual(notebook.cells[999].source, "theirs")
+        XCTAssertNotEqual(notebook.cells[499].source, "mine")
+        XCTAssertLessThan(took, .milliseconds(100))
     }
 
     func testClearForgets() async throws {

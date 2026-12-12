@@ -31,16 +31,21 @@ enum CellDrag {
     static func count(_ cell: Cell, in notebook: Notebook) -> Int { cells(cell, in: notebook).count }
 }
 
+/// How tall a cell is, for a drop. Not state: the cell need not be built again each time it grows.
+final class CellHeight {
+    var value: CGFloat = 0
+}
+
 /// Takes a dragged cell above or below the cell it is over, whichever half the pointer is in.
 struct CellDrop: DropDelegate {
     let notebook: Notebook
     let cell: Cell
-    let height: CGFloat
+    let height: CellHeight
     @Binding var above: Bool?
 
     func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [CellDrag.type]) }
 
-    private func isAbove(_ info: DropInfo) -> Bool { info.location.y < height / 2 }
+    private func isAbove(_ info: DropInfo) -> Bool { info.location.y < height.value / 2 }
 
     func dropEntered(info: DropInfo) { above = isAbove(info) }
 

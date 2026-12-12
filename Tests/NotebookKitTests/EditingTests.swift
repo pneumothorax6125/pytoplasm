@@ -27,6 +27,33 @@ final class EditingTests: XCTestCase {
 
     private func sources(_ notebook: Notebook) -> [String] { notebook.cells.map(\.source) }
 
+    // MARK: Debugger
+
+    /// Whether reading `read` is told of a change that `change` makes.
+    private func changes(_ read: () -> Void, when change: () -> Void) -> Bool {
+        var told = false
+        withObservationTracking(read) { told = true }
+        change()
+        return told
+    }
+
+    func testABreakpointOrAStepRedrawsOnlyItsCells() throws {
+        let nb = try notebook(["a = 1", "b = 2", "c = 3"])
+        let debugger = nb.debugger, (a, b, c) = (nb.cells[0], nb.cells[1], nb.cells[2])
+        let readB = { _ = debugger.lines(in: b); _ = debugger.stoppedLine(in: b) }
+        XCTAssertFalse(changes(readB) { debugger.toggle(line: 1, in: a) }, "A breakpoint in another cell")
+        XCTAssertTrue(changes(readB) { debugger.toggle(line: 1, in: b) }, "One in this cell")
+        XCTAssertEqual(debugger.lines(in: b), [1])
+        func frame(_ cell: Cell, _ line: Int) -> Debugger.Frame { .init(id: line, name: "", line: line, cell: cell.id, file: "") }
+        XCTAssertFalse(changes(readB) { debugger.frame = frame(a, 1) }, "A step in another cell")
+        XCTAssertFalse(changes(readB) { debugger.frame = frame(c, 1) }, "From one other cell to another")
+        XCTAssertTrue(changes(readB) { debugger.frame = frame(b, 1) }, "A step into this cell")
+        XCTAssertEqual(debugger.stoppedLine(in: b), 1)
+        XCTAssertNil(debugger.stoppedLine(in: a))
+        XCTAssertTrue(changes(readB) { debugger.frame = nil }, "Out of this cell")
+        XCTAssertNil(debugger.stoppedLine(in: b))
+    }
+
     // MARK: Several cells
 
     func testShiftSelectsARange() throws {
@@ -215,6 +242,9 @@ final class EditingTests: XCTestCase {
         XCTAssertTrue(nb.blocksScripts)
         XCTAssertTrue(nb.cells[0].items[0].hasScript)
         XCTAssertFalse(nb.cells[1].items[0].hasScript)
+        // Views and menus ask often; the HTML is looked through once.
+        _ = (nb.blocksScripts, nb.blocksScripts, nb.cells[0].items[0].hasScript)
+        XCTAssertEqual(nb.cells[0].items[0].scriptChecks, 1)
         // Editing and saving it does not make it trusted.
         nb.setSource("show()  # mine", of: nb.cells[0])
         XCTAssertTrue(nb.save())
@@ -444,6 +474,57 @@ final class EditingTests: XCTestCase {
         try await wait { nb.conflict }
         XCTAssertEqual(try Data(contentsOf: nb.url), outside)
         XCTAssertTrue(nb.dirty)
+    }
+
+    /// Cmd-S writes off the main thread, like the autosave, so a notebook with many plots does not freeze.
+    func testSaveFromTheMenuDoesNotWaitForTheDisk() async throws {
+        let nb = try notebook(["a"])
+        nb.setSource("b", of: nb.cells[0])
+        let gate = DispatchSemaphore(value: 0)
+        nb.saveQueue.async { _ = gate.wait(timeout: .now() + 2) }
+        let start = Date()
+        nb.saveSoon()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1, "waited for the disk")
+        gate.signal()
+        try await wait { !nb.dirty }
+        XCTAssertEqual(try Notebook(url: nb.url, root: root, server: nil).cells[0].source, "b")
+        XCTAssertFalse(nb.conflict)
+    }
+
+    /// Puts other content of the same size in the file, with its time as it was, so only reading it tells.
+    private func sameStamp(_ url: URL, as other: URL) throws {
+        var info = stat()
+        XCTAssertEqual(stat(url.path, &info), 0)
+        let data = try Data(contentsOf: other)
+        XCTAssertEqual(Int64(data.count), info.st_size)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: data)
+        try handle.close()
+        var times = [info.st_atimespec, info.st_mtimespec]
+        XCTAssertEqual(utimensat(AT_FDCWD, url.path, &times, 0), 0)
+    }
+
+    /// Opening and reading again note the file's time and size, so the first look at it does not read it all.
+    func testOpeningNotesTheFileSoItIsNotReadAgain() throws {
+        let nb = try notebook(["a"])
+        try sameStamp(nb.url, as: try notebook(["b"]).url)
+        nb.checkDisk()
+        XCTAssertEqual(nb.cells[0].source, "a", "read the file on the first look after opening")
+        nb.reload()
+        XCTAssertEqual(nb.cells[0].source, "b")
+        try sameStamp(nb.url, as: try notebook(["c"]).url)
+        nb.checkDisk()
+        XCTAssertEqual(nb.cells[0].source, "b", "read the file on the first look after reloading")
+    }
+
+    func testKeepDoesNotReadTheFileWhenNoCopyIsDue() throws {
+        Versions.folder = root.appendingPathComponent("versions-" + UUID().uuidString)
+        defer { Versions.folder = nil }
+        let nb = try notebook(["a"])
+        XCTAssertTrue(Versions.keep(nb.url, always: true))
+        var reads = 0
+        XCTAssertFalse(Versions.keep(nb.url) { reads += 1; return try? Data(contentsOf: $0) })
+        XCTAssertEqual(reads, 0, "read the file though no copy was due")
     }
 
     func testSaveRightAfterAnEditWritesTheLatest() async throws {

@@ -1,6 +1,7 @@
 import AppKit
 import NotebookKit
 import SwiftUI
+import Synchronization
 
 struct OutputView: View {
     let item: CellOutput
@@ -18,13 +19,9 @@ struct OutputView: View {
     var body: some View {
         switch item.shown {
         case .stream(let stream):
-            terminal(.stream(stream))
-                .padding(item.isError ? 8 * zoom : 0)
-                .background(item.isError ? Color.red.opacity(0.08) : .clear, in: .rect(cornerRadius: 8 * zoom))
+            if item.isError { error(terminal(.stream(stream)), padding: 8) } else { terminal(.stream(stream)) }
         case .text(let text, let isError):
-            terminal(.text(text))
-                .padding(isError ? 10 * zoom : 0)
-                .background(isError ? Color.red.opacity(0.08) : .clear, in: .rect(cornerRadius: 8 * zoom))
+            if isError { error(terminal(.text(text)), padding: 10) } else { terminal(.text(text)) }
         case .image(let source, let width): ImageOutput(source: source, base64: true, width: width)
         case .svg(let source): ImageOutput(source: source, base64: false, width: nil)
         case .table(let table): TableOutput(table: table, marks: finder.marks(in: place), finder: finder, click: click)
@@ -35,6 +32,21 @@ struct OutputView: View {
         case .unsupported:
             Text("This output type is not supported.").font(.system(size: 13 * zoom)).foregroundStyle(.secondary)
         }
+    }
+
+    /// A traceback or stderr: a mark beside it as well as the tint, and said to be an error.
+    private func error(_ content: some View, padding: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 6 * zoom) {
+            Image(systemName: "exclamationmark.octagon.fill")
+                .font(.system(size: 11 * zoom)).foregroundStyle(.red)
+                .padding(.top, 1 * zoom)
+                .accessibilityHidden(true)
+            content
+        }
+        .padding(padding * zoom)
+        .background(Color.red.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.well * zoom))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Error output")
     }
 }
 
@@ -47,22 +59,36 @@ private func firstParts(_ counts: [Int]) -> [Int] {
     }
 }
 
+/// A plot or picture from the kernel, ready to show.
+/// Only the pixels are kept: the file is in the notebook, and saving takes it from there.
+struct OutputPicture {
+    let image: NSImage
+    /// What kind of file the picture is: png, jpg, gif or svg.
+    let kind: String
+
+    static func data(_ source: String, base64: Bool) -> Data? {
+        base64 ? Data(base64Encoded: source, options: .ignoreUnknownCharacters) : Data(source.utf8)
+    }
+
+    /// Away from the main thread, as a notebook opens with many.
+    @concurrent static func load(_ source: String, base64: Bool, width: Double?) async -> sending OutputPicture? {
+        guard let data = data(source, base64: base64),
+              let image = base64 ? outputImage(data, width: width) : decodedImage(data) else { return nil }
+        let kind = !base64 ? "svg" : data.starts(with: [0x47, 0x49, 0x46]) ? "gif" : data.starts(with: [0xFF, 0xD8]) ? "jpg" : "png"
+        return OutputPicture(image: image, kind: kind)
+    }
+}
+
 private struct ImageOutput: View {
     let source: String
     let base64: Bool
     let width: Double?
-    @State private var image: NSImage?
-    /// The picture as the kernel sent it, for saving.
-    @State private var data: Data?
+    @State private var picture: OutputPicture?
     @Environment(\.zoom) private var zoom
 
-    /// What kind of file the picture is, from how it begins.
-    private var kind: String {
-        guard let data else { return "png" }
-        if !base64 { return "svg" }
-        if data.starts(with: [0x47, 0x49, 0x46]) { return "gif" }
-        return data.starts(with: [0xFF, 0xD8]) ? "jpg" : "png"
-    }
+    private var image: NSImage? { picture?.image }
+    private var data: Data? { OutputPicture.data(source, base64: base64) }
+    private var kind: String { picture?.kind ?? "png" }
 
     var body: some View {
         Group {
@@ -76,11 +102,14 @@ private struct ImageOutput: View {
                     }
                 }
                 .frame(maxWidth: image.size.width * zoom, alignment: .leading)
+                // What the menu and a double click do, for VoiceOver too.
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isImage)
+                .accessibilityLabel("Figure")
+                .accessibilityAction(named: "Open in Preview") { openLarge() }
+                .accessibilityAction(named: "Copy Image") { copy(image) }
                 .contextMenu {
-                    Button("Copy Image") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.writeObjects([image])
-                    }
+                    Button("Copy Image") { copy(image) }
                     Button("Save Image…") { save() }
                     Button("Open in Preview") { openLarge() }
                 }
@@ -90,10 +119,12 @@ private struct ImageOutput: View {
                 Color.clear.frame(height: 1)
             }
         }
-        .task(id: source) {
-            data = base64 ? Data(base64Encoded: source, options: .ignoreUnknownCharacters) : Data(source.utf8)
-            image = base64 ? outputImage(data, width: width) : data.flatMap { NSImage(data: $0) }
-        }
+        .task(id: source) { picture = await OutputPicture.load(source, base64: base64, width: width) }
+    }
+
+    private func copy(_ image: NSImage) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
     }
 
     private func save() {
@@ -133,11 +164,30 @@ private struct MovingImage: NSViewRepresentable {
 
 /// A picture at the size Jupyter means: the width the kernel gave, or else a point per pixel, as in a browser.
 func outputImage(_ data: Data?, width: Double?) -> NSImage? {
-    guard let image = data.flatMap({ NSImage(data: $0) }), let rep = image.representations.first,
+    guard let image = data.flatMap(decodedImage), let rep = image.representations.first,
           rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }
     let shown = width.flatMap { $0 > 0 ? $0 : nil } ?? Double(rep.pixelsWide)
     image.size = CGSize(width: shown, height: shown * Double(rep.pixelsHigh) / Double(rep.pixelsWide))
     return image
+}
+
+/// Called where a picture is decoded, for tests. Behind a lock, as pictures are decoded off the main thread.
+var decodingImage: (() -> Void)? {
+    get { decodingHook.withLock { $0 } }
+    set { decodingHook.withLock { $0 = newValue } }
+}
+private let decodingHook = Mutex<(() -> Void)?>(nil)
+
+/// A picture with its pixels decoded now, so that drawing it does not, and without the file it came from.
+/// Moving pictures and drawings stay as they are.
+func decodedImage(_ data: Data) -> NSImage? {
+    decodingImage?()
+    guard let image = NSImage(data: data) else { return nil }
+    guard image.representations.first is NSBitmapImageRep,
+          let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) == 1,
+          let pixels = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    else { return image }
+    return NSImage(cgImage: pixels, size: image.size)
 }
 
 private struct TableOutput: View {
@@ -186,6 +236,105 @@ private struct TableFrame<Content: View>: View {
     }
 }
 
+/// A Markdown text as the page shows it, made once: views ask again whenever they update.
+@MainActor final class MarkdownPage {
+    struct Block: Identifiable {
+        /// The same when a block is added above, so that a picture or table keeps its state.
+        let id: ID
+        let block: MarkdownBlock
+        /// The number of its first piece, for find.
+        let part: Int
+    }
+    /// The block, and how many the same came before it.
+    struct ID: Hashable {
+        let block: MarkdownBlock
+        let copy: Int
+    }
+    let blocks: [Block]
+    /// How often inline Markdown was read or code colored, for tests.
+    private(set) var made = 0
+
+    private init(_ source: String) {
+        let blocks = MarkdownBlock.parse(source)
+        let parts = firstParts(blocks.map(\.shownCount))
+        var copies: [MarkdownBlock: Int] = [:]
+        self.blocks = blocks.enumerated().map { index, block in
+            defer { copies[block, default: 0] += 1 }
+            return Block(id: ID(block: block, copy: copies[block] ?? 0), block: block, part: parts[index])
+        }
+    }
+
+    private static let cache: NSCache<NSString, MarkdownPage> = {
+        let cache = NSCache<NSString, MarkdownPage>()
+        cache.countLimit = 300
+        return cache
+    }()
+
+    static func of(_ source: String) -> MarkdownPage {
+        if let known = cache.object(forKey: source as NSString) { return known }
+        let page = MarkdownPage(source)
+        cache.setObject(page, forKey: source as NSString)
+        return page
+    }
+
+    private var pieces: [String: [MarkdownBlock.Piece]] = [:]
+
+    func pieces(_ text: String) -> [MarkdownBlock.Piece] {
+        if let known = pieces[text] { return known }
+        made += 1
+        let new = MarkdownBlock.pieces(text)
+        pieces[text] = new
+        return new
+    }
+
+    /// Styled text is kept for one zoom, code font and theme at a time.
+    private struct Look: Equatable {
+        let zoom: CGFloat
+        let family: String
+        let theme: SyntaxTheme
+    }
+    private struct Style: Hashable {
+        let text: String
+        let size: CGFloat
+        let bold: Bool
+        let language: String?
+    }
+    private var look: Look?
+    private var styled: [Style: AttributedString] = [:]
+
+    private func styled(_ style: Style, zoom: CGFloat, _ make: () -> AttributedString) -> AttributedString {
+        // Reading them also tells SwiftUI that the view depends on them.
+        let look = Look(zoom: zoom, family: CodeFont.shared.family, theme: SyntaxStyle.shared.theme)
+        if look != self.look {
+            self.look = look
+            styled = [:]
+        }
+        if let known = styled[style] { return known }
+        made += 1
+        let new = make()
+        styled[style] = new
+        return new
+    }
+
+    /// Text without math in it.
+    func inline(_ text: String, size: CGFloat, bold: Bool, zoom: CGFloat) -> AttributedString {
+        styled(Style(text: text, size: size, bold: bold, language: nil), zoom: zoom) {
+            // Without math, the only piece is the whole text, already read.
+            let pieces = pieces(text)
+            guard pieces.count == 1, case .text(let read) = pieces[0] else {
+                return Theme.inlineCode(MarkdownBlock.inline(text), size: size * zoom, bold: bold)
+            }
+            return Theme.inlineCode(read, size: size * zoom, bold: bold)
+        }
+    }
+
+    func code(_ text: String, language: String, zoom: CGFloat) -> AttributedString {
+        styled(Style(text: text, size: 0, bold: false, language: language), zoom: zoom) {
+            Theme.python(text, language: language, zoom: zoom)
+        }
+    }
+}
+
 struct MarkdownView: View {
     let source: String
     let place: FindPlace
@@ -194,20 +343,19 @@ struct MarkdownView: View {
     @Environment(\.markdownImages) private var images
 
     var body: some View {
-        let blocks = MarkdownBlock.parse(source)
-        let parts = firstParts(blocks.map(\.shownTexts.count))
+        let page = MarkdownPage.of(source)
         VStack(alignment: .leading, spacing: 8 * zoom) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in view(block, parts[index]) }
+            ForEach(page.blocks) { view($0.block, $0.part, page) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private func inline(_ text: String, _ part: Int, size: CGFloat = 14, bold: Bool = false) -> some View {
-        let pieces = MarkdownBlock.pieces(text)
+    @ViewBuilder private func inline(_ text: String, _ part: Int, _ page: MarkdownPage, size: CGFloat = 14, bold: Bool = false) -> some View {
+        let pieces = page.pieces(text)
         if pieces.contains(where: { if case .math = $0 { true } else { false } }) {
             MathInlineText(pieces: pieces, size: size, bold: bold, marks: finder.marks(in: place.part(part)), finder: finder)
         } else {
-            found(Theme.inlineCode(MarkdownBlock.inline(text), size: size * zoom, bold: bold), part)
+            found(page.inline(text, size: size, bold: bold, zoom: zoom), part)
         }
     }
 
@@ -220,28 +368,35 @@ struct MarkdownView: View {
         return sizes[level - 1]
     }
 
-    @ViewBuilder private func view(_ block: MarkdownBlock, _ part: Int) -> some View {
+    private static func headingLevel(_ level: Int) -> AccessibilityHeadingLevel {
+        [.h1, .h2, .h3, .h4, .h5, .h6][min(max(level, 1), 6) - 1]
+    }
+
+    @ViewBuilder private func view(_ block: MarkdownBlock, _ part: Int, _ page: MarkdownPage) -> some View {
         switch block {
         case .heading(let level, let text):
-            inline(text, part, size: headingSize(level), bold: true).font(.system(size: headingSize(level) * zoom, weight: .bold)).padding(.top, level < 3 ? 4 * zoom : 0)
+            inline(text, part, page, size: headingSize(level), bold: true).font(.system(size: headingSize(level) * zoom, weight: .bold)).padding(.top, level < 3 ? 4 * zoom : 0)
+                // So that VoiceOver's rotor moves between them, by level.
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityHeading(Self.headingLevel(level))
         case .paragraph(let text):
-            inline(text, part).font(.system(size: 14 * zoom)).lineSpacing(3 * zoom)
+            inline(text, part, page).font(.system(size: 14 * zoom)).lineSpacing(3 * zoom)
         case .item(let indent, let marker, let text):
             HStack(alignment: .firstTextBaseline, spacing: 8 * zoom) {
                 Text(marker).foregroundStyle(.secondary).frame(minWidth: 14 * zoom, alignment: .trailing)
-                inline(text, part)
+                inline(text, part, page)
             }
             .font(.system(size: 14 * zoom))
             .padding(.leading, CGFloat(indent) * 20 * zoom)
         case .quote(let text):
-            inline(text, part).font(.system(size: 14 * zoom)).foregroundStyle(.secondary)
+            inline(text, part, page).font(.system(size: 14 * zoom)).foregroundStyle(.secondary)
                 .padding(.leading, 12 * zoom)
                 .overlay(alignment: .leading) { Capsule().fill(.tertiary).frame(width: 3 * zoom) }
         case .code(let text, let language):
-            found(Theme.python(text, language: language, zoom: zoom), part)
+            found(page.code(text, language: language, zoom: zoom), part)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10 * zoom)
-                .background(Theme.fill, in: .rect(cornerRadius: 8 * zoom))
+                .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.well * zoom))
         case .table(let rows):
             let first = firstParts(rows.map(\.count))
             let numeric = markdownNumeric(rows)
@@ -258,7 +413,7 @@ struct MarkdownView: View {
                                 if column > 0 {
                                     Rectangle().fill(Theme.tableLine).frame(width: 1).gridCellUnsizedAxes(.vertical)
                                 }
-                                inline(text, part + first[index] + column, size: 13, bold: index == 0).fontWeight(index == 0 ? .semibold : .regular)
+                                inline(text, part + first[index] + column, page, size: 13, bold: index == 0).fontWeight(index == 0 ? .semibold : .regular)
                                     .padding(.horizontal, TableTextView.padding * zoom)
                                     .padding(.vertical, 6 * zoom)
                                     .background { if index == 0 { GeometryReader { Color.clear.preference(key: HeadingHeight.self, value: $0.size.height) } } }
@@ -274,34 +429,61 @@ struct MarkdownView: View {
         case .math(let latex):
             MathBlock(latex: latex)
         case .image(let source, let alt, let width):
-            MarkdownImage(found: images.find(source), alt: alt, width: width)
+            MarkdownImage(images: images, source: source, alt: alt, width: width)
         }
     }
 }
 
 /// A picture in a Markdown cell: a file beside the notebook, one kept in the cell, or one from the web.
 private struct MarkdownImage: View {
-    let found: MarkdownImages.Found
+    let images: MarkdownImages
+    let source: String
     let alt: String
     let width: Double?
+    @State private var loaded: Loaded?
     @Environment(\.zoom) private var zoom
 
-    var body: some View {
-        switch found {
-        case .data(let data): local(NSImage(data: data))
-        case .file(let url): local(NSImage(contentsOf: url))
-        case .web(let url):
-            AsyncImage(url: url) { phase in
-                if let image = phase.image { sized(image, natural: nil) }
-                else if phase.error != nil { missing }
-                else { ProgressView().controlSize(.small).frame(height: 40 * zoom) }
-            }
-        case .missing: missing
-        }
+    /// Where the picture is, with one of the notebook's own already decoded.
+    private enum Loaded {
+        case image(NSImage)
+        case web(URL)
+        case missing
     }
 
-    @ViewBuilder private func local(_ image: NSImage?) -> some View {
-        if let image, image.size.width > 0 { sized(Image(nsImage: image), natural: image.size.width) } else { missing }
+    private struct Request: Equatable {
+        let images: MarkdownImages
+        let source: String
+    }
+
+    var body: some View {
+        Group {
+            switch loaded {
+            case .image(let image): sized(Image(nsImage: image), natural: image.size.width)
+            case .web(let url):
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image { sized(image, natural: nil) }
+                    else if phase.error != nil { missing }
+                    else { ProgressView().controlSize(.small).frame(height: 40 * zoom) }
+                }
+            case .missing: missing
+            case nil: Color.clear.frame(height: 1)
+            }
+        }
+        .task(id: Request(images: images, source: source)) { loaded = await Self.load(images, source) }
+    }
+
+    /// Away from the main thread: an attachment is in base64, and a file is read from disk.
+    @concurrent private static func load(_ images: MarkdownImages, _ source: String) async -> sending Loaded {
+        func local(_ image: NSImage?) -> Loaded {
+            guard let image, image.size.width > 0 else { return .missing }
+            return .image(image)
+        }
+        switch images.find(source) {
+        case .data(let data): return local(decodedImage(data))
+        case .file(let url): return local((try? Data(contentsOf: url)).flatMap(decodedImage))
+        case .web(let url): return .web(url)
+        case .missing: return .missing
+        }
     }
 
     /// As wide as it is, or as the notebook asked, but never wider than the page.
@@ -316,6 +498,6 @@ private struct MarkdownImage: View {
         Label(alt.isEmpty ? "Picture not found" : "Picture not found: \(alt)", systemImage: "photo")
             .font(.system(size: 12 * zoom)).foregroundStyle(.secondary)
             .padding(.horizontal, 8 * zoom).padding(.vertical, 4 * zoom)
-            .background(Theme.fill, in: .rect(cornerRadius: 6 * zoom))
+            .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.chip * zoom))
     }
 }

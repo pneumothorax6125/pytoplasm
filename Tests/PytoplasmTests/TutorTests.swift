@@ -179,6 +179,23 @@ final class TutorTests: XCTestCase {
         window.contentView = nil
     }
 
+    /// VoiceOver hears when an answer is done, or could not be had.
+    func testTheEndOfAnAnswerIsAnnounced() async throws {
+        var said: [String] = []
+        let post = Announcer.post
+        Announcer.post = { said.append($0) }
+        defer { Announcer.post = post }
+        notebook = try Notebook(url: notebook.url, root: folder, server: nil, claude: ClaudeCode { _, _ in throw KitError("offline") })
+        openPanel()
+        let (window, _) = window(1200)
+        try await settle(window)
+        XCTAssertEqual(said, [])
+        notebook.tutor.ask("Why?", in: notebook)
+        try await settle(window)
+        XCTAssertEqual(said, ["The tutor could not answer: offline"])
+        window.contentView = nil
+    }
+
     /// Saved first, so the Trash holds the latest text. Nothing may write the file again.
     func testDeletingANotebook() throws {
         let state = AppState(root: folder), trash = folder.appendingPathComponent("trashed")

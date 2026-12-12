@@ -1,3 +1,4 @@
+import ShellCore
 import XCTest
 @testable import NotebookKit
 @testable import Pytoplasm
@@ -45,6 +46,32 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(state.selected, [urls[1]])
         state.selection = nil
         XCTAssertTrue(state.selected.isEmpty)
+    }
+
+    /// Notebooks not shown lately are let go, to free their memory. Not one with edits.
+    func testLetsGoOfNotebooksNotShownLately() throws {
+        let urls = try notebooks(AppState.kept + 3)
+        let edited = try XCTUnwrap(state.open[urls[1]])
+        edited.setSource("x = 1", of: edited.cells[0])
+        for url in urls { state.selection = url }
+        XCTAssertNil(state.open[urls[0]], "kept a notebook not shown lately")
+        XCTAssertNil(state.open[urls[2]])
+        XCTAssertTrue(state.open[urls[1]] === edited)
+        XCTAssertEqual(state.open.count, AppState.kept + 1)
+    }
+
+    /// A big notebook is read and parsed where it does not hold up the window.
+    func testOpensANotebookOffTheMainThread() async throws {
+        let server = try JupyterServer(root: folder, venv: folder)
+        state = AppState(root: folder, server: server)
+        let url = try Notebook.createFile(in: folder)
+        state.selection = url
+        XCTAssertNil(state.open[url], "read the notebook on the main thread")
+        let end = Date().addingTimeInterval(5)
+        while state.open[url] == nil, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNotNil(state.current)
+        // Before its Python would be started.
+        state.selection = nil
     }
 
     func testDeletesSeveral() throws {
@@ -187,6 +214,20 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 2)
         state.take([outside.appendingPathComponent("data.csv")], into: nil)
         XCTAssertNotNil(state.problem)
+    }
+
+    /// A line found by search is a row of its own. It stays selected while its notebook shows, so the arrow keys go on from it.
+    func testFoundLinesAreRowsOfTheirOwn() throws {
+        let urls = try notebooks(2)
+        let hit = NotebookSearch.Hit(url: urls[1], cell: 0, line: "x = 1")
+        let row = AppState.row(hit)
+        XCTAssertNotEqual(row, urls[1])
+        state.selected = [row]
+        XCTAssertNil(state.selection, "a found line is not a file to open")
+        state.show(hit, query: "x")
+        XCTAssertEqual(state.selection, urls[1])
+        XCTAssertEqual(state.selected, [row], "the found line stays selected")
+        XCTAssertEqual(state.target, urls[1], "new notebooks go beside it")
     }
 
     func testFindsTextInAllNotebooks() throws {

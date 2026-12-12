@@ -102,7 +102,16 @@ public final class KernelClient {
     public func shutDown() async {
         disconnect()
         if let sessionID { _ = try? await rest("DELETE", "api/sessions/\(sessionID)", .dict([:])) }
-        if let kernelID { _ = try? await rest("DELETE", "api/kernels/\(kernelID)", .dict([:])) }
+        // A kernel that died is being restarted by Jupyter, which refuses to end it until it is back. Asked again
+        // until it is gone, or the next session would be given it, still restarting.
+        if let kernelID {
+            for _ in 0..<40 {
+                do { _ = try await rest("DELETE", "api/kernels/\(kernelID)", .dict([:])); break } catch {
+                    if (error as? KitError)?.message.contains("does not exist") ?? true { break }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         kernelID = nil
         sessionID = nil
     }
@@ -267,31 +276,39 @@ public final class KernelClient {
     // MARK: Messages
 
     private func receive(from socket: URLSessionWebSocketTask) {
-        Task { [weak self] in
+        // Frames are read and parsed away from the window, so a large image or table does not hold it up.
+        // Only what they say is handled on it, in order.
+        Task.detached(priority: .userInitiated) { [weak self] in
             while true {
                 do {
                     let message = try await socket.receive()
-                    let data: Data
+                    let json: JSON?
                     switch message {
-                    case .string(let text): data = Data(text.utf8)
-                    case .data(let binary): data = binary
+                    case .string(let text): json = try? JSON.parse(Data(text.utf8))
+                    case .data(let binary): json = try? JSON.parse(binary)
                     @unknown default: continue
                     }
-                    guard self?.socket === socket else { return }
-                    // A large image or table must not hold up the window.
-                    let json = data.count > 65_536
-                        ? await Task.detached(priority: .userInitiated) { try? JSON.parse(data) }.value : try? JSON.parse(data)
-                    guard let self, self.socket === socket else { return }
-                    if let json { self.handle(json) }
+                    guard await self?.take(json, from: socket) == true else { return }
                 } catch {
-                    guard let self, self.socket === socket else { return }
-                    self.socket = nil
-                    self.status = "disconnected"
-                    self.finishAll(.disconnected)
+                    await self?.lost(socket)
                     return
                 }
             }
         }
+    }
+
+    /// Whether the socket is still the one in use.
+    private func take(_ json: JSON?, from socket: URLSessionWebSocketTask) -> Bool {
+        guard self.socket === socket else { return false }
+        if let json { handle(json) }
+        return true
+    }
+
+    private func lost(_ socket: URLSessionWebSocketTask) {
+        guard self.socket === socket else { return }
+        self.socket = nil
+        status = "disconnected"
+        finishAll(.disconnected)
     }
 
     private func handle(_ message: JSON) {

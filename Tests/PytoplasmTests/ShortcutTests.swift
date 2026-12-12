@@ -98,10 +98,91 @@ final class ShortcutTests: XCTestCase {
                 let piece = ["a", "b\n", "\n", "\r\n", "c\nd", "é\n"].randomElement(using: &random)!
                 stream.append(piece)
                 all += piece
-                if Bool.random(using: &random) { XCTAssertEqual(stream.json["text"], JSON.lines(all)) }
+                // A return just before a line break changes nothing.
+                if Bool.random(using: &random) { XCTAssertEqual(stream.json["text"], JSON.lines(all.replacing("\r\n", with: "\n"))) }
             }
-            XCTAssertEqual(stream.json["text"], JSON.lines(all))
+            XCTAssertEqual(stream.json["text"], JSON.lines(all.replacing("\r\n", with: "\n")))
         }
+    }
+
+    private func stream() -> StreamText {
+        StreamText(.dict(["output_type": .string("stream"), "name": .string("stdout"), "text": .string("")]))
+    }
+
+    private func saved(_ stream: StreamText) -> [String] { stream.json["text"]?.array?.compactMap(\.string) ?? [] }
+
+    /// The letters a terminal shows for the text.
+    private func shown(_ text: String) -> String {
+        var buffer = TerminalBuffer()
+        let edit = buffer.feed(text)
+        return edit.runs.map(\.text).joined()
+    }
+
+    /// What is saved is what a terminal shows: text written over is gone, as JupyterLab saves it.
+    func testOverwrittenTextIsSavedAsShown() {
+        func saved(_ pieces: [String]) -> [String] {
+            let stream = stream()
+            pieces.forEach(stream.append)
+            return self.saved(stream)
+        }
+        XCTAssertEqual(saved(["10%\r20%\r30%"]), ["30%"])
+        XCTAssertEqual(saved(["10%\r", "20%\r", "30%\n", "done\n"]), ["30%\n", "done\n"])
+        XCTAssertEqual(saved(["abcdef\rxy\n"]), ["xycdef\n"])
+        XCTAssertEqual(saved(["ab\u{8}", "c\n"]), ["ac\n"])
+        XCTAssertEqual(saved(["abcdef\r\u{1B}", "[Kxy"]), ["xy"])
+        XCTAssertEqual(saved(["\u{1B}[31mred\u{1B}[0m plain\n", "é日本😀\n"]), ["\u{1B}[31mred\u{1B}[0m plain\n", "é日本😀\n"])
+
+        // Any text, in any pieces, saved at any time, shows as the whole text does. So does what Find reads.
+        // A line break at the end shows once anything follows it, even a return; the saved text need not keep that.
+        func sameShown(_ saved: [String], _ all: String) -> Bool {
+            let saved = shown(saved.joined()), all = shown(all)
+            return saved == all || saved + "\n" == all
+        }
+        var random = Random(state: 11)
+        let parts = ["plain line\n", "é日本😀\n", "\n", "\r", "\r\n", "x", "more text", "\u{8}", "\t", "\u{1B}[31m", "\u{1B}[0m", "\u{1B}",
+                     "\u{1B}[K", "\u{1B}[2K", "\u{1B}[1K", "100%\r", "two\nlines\n", "\u{7}", "[", "1K"]
+        for _ in 0..<2_000 {
+            let stream = stream()
+            var all = ""
+            for _ in 0..<Int.random(in: 1...20, using: &random) {
+                let piece = parts.randomElement(using: &random)!
+                stream.append(piece)
+                all += piece
+                if Int.random(in: 0..<4, using: &random) == 0 { XCTAssertTrue(sameShown(self.saved(stream), all), all.debugDescription) }
+            }
+            XCTAssertTrue(sameShown(self.saved(stream), all), all.debugDescription)
+            XCTAssertEqual(stream.shownText as String, shown(all), all.debugDescription)
+        }
+    }
+
+    /// Very long output keeps its start and its end, and says how much is left out between.
+    /// What is saved and what Find reads agree, and what came in is not kept twice.
+    func testLongOutputKeepsStartAndEnd() throws {
+        let stream = stream()
+        for n in 0..<30_000 { stream.append("line \(n)\n") }
+        let lines = saved(stream)
+        XCTAssertLessThan(lines.count, 20_001)
+        XCTAssertEqual(lines.first, "line 0\n")
+        XCTAssertEqual(lines.last, "line 29999\n")
+        let marker = try XCTUnwrap(lines.firstIndex { $0.contains("lines not kept") })
+        let left = try XCTUnwrap(Int(lines[marker].filter(\.isNumber)))
+        XCTAssertEqual(lines[..<marker], ArraySlice((0..<marker).map { "line \($0)\n" }))
+        XCTAssertEqual(lines[(marker + 1)...], ArraySlice(((marker + left)..<30_000).map { "line \($0)\n" }))
+        XCTAssertEqual(stream.shownText as String + "\n", lines.joined())
+        XCTAssertLessThan(stream.chunks.count, 10)
+
+        // One very long line.
+        let long = self.stream()
+        for _ in 0..<300 { long.append(String(repeating: "x", count: 10_000)) }
+        long.append("\nend\n")
+        let both = saved(long)
+        XCTAssertEqual(both.count, 2)
+        XCTAssertEqual(both.last, "end\n")
+        XCTAssertLessThan(both[0].utf8.count, 100_000)
+        XCTAssertTrue(both[0].hasPrefix("xxxxxxxxxx") && both[0].hasSuffix("xxxxxxxxxx\n"), String(both[0].prefix(100)))
+        let cut = try XCTUnwrap(both[0].firstMatch(of: #/… (\d+) characters not kept …/#))
+        XCTAssertEqual(try XCTUnwrap(Int(cut.1)) + both[0].count(where: { $0 == "x" }), 3_000_000)
+        XCTAssertEqual(long.shownText as String + "\n", both.joined())
     }
 
     func testJSONStrings() throws {

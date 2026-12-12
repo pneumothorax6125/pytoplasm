@@ -20,6 +20,8 @@ struct CodeEditor: NSViewRepresentable {
     var marksErrors = false
     /// A plain `%%sql` line is shown, rather than the badge alone.
     var showsMagic = false
+    /// What VoiceOver calls it, such as "Code of cell 3".
+    var label = ""
 
     func makeNSView(context: Context) -> CellTextView {
         let view = CellTextView.make()
@@ -37,6 +39,7 @@ struct CodeEditor: NSViewRepresentable {
     func updateNSView(_ view: CellTextView, context: Context) {
         view.notebook = notebook
         view.cell = cell
+        if view.accessibilityLabel() != label { view.setAccessibilityLabel(label) }
         if view.string != source, !view.hasMarkedText() {
             if notebook.finder.claimReplacement(in: cell) {
                 view.replaceAllText(with: source)
@@ -383,7 +386,12 @@ final class CellTextView: NSTextView {
         guard let layout = layoutManager else { return }
         let length = (source as NSString).length
         if !marks.ranges.isEmpty { paintMarks() }
-        let tokens = python ? CodeHighlighter.tokens(source) : []
+        var tokens: [(range: NSRange, token: PythonHighlighter.Token)] = []
+        if python, SQL.isSQLCell(source) { tokens = CodeHighlighter.tokens(source) }
+        else if python {
+            syntax.update(source)
+            tokens = syntax.tokens
+        }
         // Only what differs from what is colored now: usually the word being typed.
         // The edited letters have no color, even in a token that stayed the same.
         let edit = edited ?? NSRange(location: 0, length: length)
@@ -414,6 +422,8 @@ final class CellTextView: NSTextView {
         coloredLength = length
     }
 
+    /// The Python tokens, kept so that a typed letter tokenizes its own line again and not the whole cell.
+    private var syntax = PythonTokens()
     private var colored: [(range: NSRange, token: PythonHighlighter.Token)] = []
     private var coloredLength = 0
     /// What was put in since the text was colored. Nil if it is not known.
@@ -786,11 +796,10 @@ final class CellTextView: NSTextView {
         for index in 0..<closing.utf16.count { closers.insert(cursor + 1 + index) }
     }
 
-    /// Whether something typed after this would be part of a string or a comment.
+    /// Whether something typed after this, the text's beginning, would be part of a string or a comment.
     private func inText(_ before: String) -> Bool {
-        let length = before.utf16.count
-        guard let last = PythonHighlighter.tokens(before + " ").last else { return false }
-        return (last.token == .string || last.token == .comment) && NSMaxRange(last.range) > length
+        syntax.update(string)
+        return syntax.inText(before: before.utf16.count)
     }
 
     /// Deletes both halves of an empty pair.

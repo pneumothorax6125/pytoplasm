@@ -28,6 +28,20 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Library.imported(by: cells), [.pandas, .numpy, .scipy])
     }
 
+    @MainActor func testATypedLetterRescansOnlyItsOwnCell() {
+        let ids = (0..<3).map { _ in UUID() }
+        var cells = [(ids[0], "import pandas as pd"), (ids[1], "import numpy as np"), (ids[2], "x = 1")]
+        let scanner = ImportScanner()
+        XCTAssertEqual(scanner.libraries(in: cells), [.pandas, .numpy])
+        XCTAssertEqual(scanner.scans, 3)
+        cells[2].1 = "import scipy"
+        XCTAssertEqual(scanner.libraries(in: cells), [.pandas, .numpy, .scipy])
+        XCTAssertEqual(scanner.scans, 4, "The other cells are as they were")
+        cells.removeFirst()
+        XCTAssertEqual(scanner.libraries(in: cells), [.numpy, .scipy])
+        XCTAssertEqual(scanner.scans, 4, "A deleted cell takes its imports away without a scan")
+    }
+
     func testANewLibraryComesAfterTheOnesAlreadyShown() {
         XCTAssertEqual(Library.arrange([.numpy], now: [.pandas, .numpy]), [.numpy, .pandas],
                        "pandas imported in a cell above numpy's")

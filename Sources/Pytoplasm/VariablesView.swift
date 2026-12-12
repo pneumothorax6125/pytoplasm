@@ -5,9 +5,15 @@ import SwiftUI
 /// The names the notebook's code defined, with their types, sizes and values. It refreshes after each run.
 struct VariablesView: View {
     let notebook: Notebook
+    /// Asks Python for them. Tests give their own.
+    var load: (() async -> [Variable]?)?
     @State private var variables: [Variable]?
+    /// Until Python has answered once. Nil variables then say nothing yet.
+    @State private var loading = true
+    /// The row the arrow keys are on.
+    @State private var chosen: Variable.ID?
     @State private var filter = ""
-    @FocusState private var filtering: Bool
+    @State private var filtering = false
     @Environment(\.zoom) private var zoom
 
     static let width: CGFloat = 520
@@ -47,7 +53,8 @@ struct VariablesView: View {
         .frame(width: Self.width)
         .task(id: notebook.isBusy) {
             guard !notebook.isBusy else { return }
-            variables = await notebook.variables()
+            variables = await (load ?? notebook.variables)()
+            loading = false
         }
         .task(id: opened) {
             detail = nil
@@ -104,22 +111,13 @@ struct VariablesView: View {
         .padding(.horizontal, 14).padding(.vertical, 10)
     }
 
+    /// AppKit's search field, for its glass, its clear button, Escape and VoiceOver's "search field",
+    /// with the app's well in place of its bezel.
     private var filterField: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
-            TextField("Filter", text: $filter).textFieldStyle(.plain).focused($filtering)
-                .onExitCommand { filter = "" }
-            if !filter.isEmpty {
-                Button { filter = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).help("Clear the filter").accessibilityLabel("Clear the filter")
-            }
-        }
-        .font(.system(size: 12))
-        .padding(.horizontal, 9).padding(.vertical, 4)
-        .frame(width: 170)
-        .background(Theme.fill, in: .capsule)
-        // The keyboard's place, as the focus ring is gone.
-        .overlay { Capsule().strokeBorder(filtering ? Theme.accent.opacity(0.6) : Theme.line, lineWidth: filtering ? 2 : 1) }
+        FilterField(text: $filter, focused: $filtering)
+            .padding(.horizontal, 3).padding(.vertical, 2)
+            .frame(width: 170)
+            .modifier(FieldWell(focused: filtering, capsule: true))
     }
 
     @ViewBuilder private var content: some View {
@@ -129,16 +127,32 @@ struct VariablesView: View {
                 Text("No names match “\(filter)”.").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity).frame(height: Self.rowHeight * 2)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(rows) { row in VariableRow(variable: row, nameWidth: nameWidth, zoom: zoom) { opened = row } }
+                // A list, so that the arrow keys move through it and Return shows the whole value.
+                List(rows, selection: $chosen) { row in
+                    VariableRow(variable: row, nameWidth: nameWidth, zoom: zoom) { opened = row }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                        .listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, Self.rowHeight)
+                .contextMenu(forSelectionType: Variable.ID.self) { ids in
+                    if let row = rows.first(where: { ids.contains($0.id) }) {
+                        Button("Show Whole Value") { opened = row }
+                        Button("Copy Name") { Self.copy(row.name) }
+                        Button("Copy Value") { Self.copy(row.value) }
                     }
-                    .padding(6)
+                } primaryAction: { ids in
+                    opened = rows.first { ids.contains($0.id) }
                 }
                 .scrollIndicators(rows.count > Self.mostRows ? .automatic : .never)
                 // As tall as its rows, so that there are no empty ones below.
                 .frame(height: CGFloat(min(rows.count, Self.mostRows)) * Self.rowHeight + 12)
             }
+        } else if loading {
+            ProgressView().controlSize(.small)
+                .accessibilityLabel("Loading Variables")
+                .frame(maxWidth: .infinity).frame(height: 180)
         } else {
             ContentUnavailableView(variables == nil ? "No Kernel" : "No Variables", systemImage: "equal",
                                    description: Text(variables == nil ? "Run a cell to see its variables here."
@@ -150,6 +164,11 @@ struct VariablesView: View {
     /// Without the address, which says nothing to a student: `<function f at 0x10b5>` is `<function f>`.
     static func short(_ value: String) -> String {
         value.replacing(#/ at 0x[0-9a-fA-F]+>/#, with: ">")
+    }
+
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
@@ -187,22 +206,69 @@ private struct VariableRow: View {
         .background(Color.primary.opacity(hovering ? 0.06 : 0), in: .rect(cornerRadius: 7))
         .contentShape(.rect)
         .onHover { hovering = $0 }
-        .onTapGesture(perform: open)
-        .help("Click to see all of it")
-        .accessibilityAddTraits(.isButton)
+        // A click selects the row, as in any list. Double-click or Return shows the whole value.
+        .help("Double-click to see all of it")
         .accessibilityAction(named: "Show Whole Value", open)
-        .contextMenu {
-            Button("Show Whole Value", action: open)
-            Button("Copy Name") { copy(variable.name) }
-            Button("Copy Value") { copy(variable.value) }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(variable.name), \(kind)")
         .accessibilityValue(variable.value)
     }
+}
 
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+/// NSSearchField without its bezel: the well around it is the app's.
+private struct FilterField: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = Field()
+        field.isBezeled = false
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 12)
+        field.placeholderString = "Filter"
+        field.setAccessibilityLabel("Filter variables")
+        field.sendsSearchStringImmediately = true
+        field.delegate = context.coordinator
+        field.focusChanged = { [weak coordinator = context.coordinator] has in
+            // Later, as the field can take the keyboard during a SwiftUI update.
+            DispatchQueue.main.async { coordinator?.parent.focused = has }
+        }
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: FilterField
+        init(_ parent: FilterField) { self.parent = parent }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
+        }
+    }
+
+    /// Says when it takes the keyboard, not only with the first key typed.
+    final class Field: NSSearchField {
+        var focusChanged: ((Bool) -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            let took = super.becomeFirstResponder()
+            if took { focusChanged?(true) }
+            return took
+        }
+
+        override func textDidEndEditing(_ notification: Notification) {
+            super.textDidEndEditing(notification)
+            focusChanged?(false)
+        }
     }
 }

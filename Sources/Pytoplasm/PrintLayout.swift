@@ -27,17 +27,38 @@ struct PrintJob {
         let source: String
         let number: Int?
         let isSelected: Bool
-        let outputs: [Output]
+        fileprivate let read: Read
+        @MainActor var outputs: [Output] { read.outputs }
         /// The pictures of a Markdown cell, by how the cell names them. Those from the web are not fetched for paper.
-        var pictures: [String: NSImage] = [:]
+        @MainActor var pictures: [String: NSImage] { read.pictures }
+    }
+
+    /// A cell's outputs and pictures, as they were when printing began, read for paper the first time they are printed.
+    /// Those of cells left out are never read.
+    @MainActor fileprivate final class Read {
+        private let shown: [(shown: CellOutput.Shown, isError: Bool, stream: String?)]
+        private let images: MarkdownImages?
+        private let source: String
+        lazy var outputs: [Output] = shown.map { PrintJob.output($0.shown, isError: $0.isError, stream: $0.stream) }
+        lazy var pictures: [String: NSImage] = images.map { PrintJob.pictures(of: source, in: $0) } ?? [:]
+
+        init(_ cell: NotebookKit.Cell, in notebook: Notebook) {
+            source = cell.source
+            // A stream's text as it is now, as code that still runs adds to it.
+            shown = cell.kind != .code ? [] : cell.items.map { item in
+                if case .stream(let stream) = item.shown { return (item.shown, item.isError, stream.text) }
+                return (item.shown, item.isError, nil)
+            }
+            let pictured = cell.kind == .markdown && (cell.source.contains("![") || cell.source.localizedCaseInsensitiveContains("<img"))
+            images = pictured ? MarkdownImages(folder: notebook.url.deletingLastPathComponent(), attachments: cell.attachments) : nil
+        }
     }
 
     /// Reads the pictures a Markdown cell shows from its attachments and from files beside the notebook.
-    private static func pictures(of cell: NotebookKit.Cell, in notebook: Notebook) -> [String: NSImage] {
-        guard cell.kind == .markdown, cell.source.contains("![") || cell.source.localizedCaseInsensitiveContains("<img") else { return [:] }
-        let images = MarkdownImages(folder: notebook.url.deletingLastPathComponent(), attachments: cell.attachments)
+    @MainActor private static func pictures(of source: String, in images: MarkdownImages) -> [String: NSImage] {
         var found: [String: NSImage] = [:]
-        for case .image(let source, _, let width) in MarkdownBlock.parse(cell.source) where found[source] == nil {
+        for case .image(let source, _, let width) in MarkdownBlock.parse(source) where found[source] == nil {
+            reads += 1
             let image: NSImage? = switch images.find(source) {
             case .data(let data): NSImage(data: data)
             case .file(let url): NSImage(contentsOf: url)
@@ -65,13 +86,17 @@ struct PrintJob {
         let selected = notebook.selectedCell?.id
         cells = notebook.cells.map { cell in
             Cell(kind: cell.kind, source: cell.source, number: cell.executionCount, isSelected: cell.id == selected,
-                 outputs: cell.kind == .code ? cell.items.map(Self.output) : [], pictures: Self.pictures(of: cell, in: notebook))
+                 read: Read(cell, in: notebook))
         }
     }
 
-    private static func output(_ item: CellOutput) -> Output {
-        switch item.shown {
-        case .stream(let stream): return text(stream.chunks.joined(), isError: item.isError, most: mostLines)
+    /// How many outputs and pictures were read for paper, for the tests.
+    @MainActor static var reads = 0
+
+    @MainActor fileprivate static func output(_ shown: CellOutput.Shown, isError: Bool, stream: String?) -> Output {
+        reads += 1
+        switch shown {
+        case .stream(let live): return text(stream ?? live.text, isError: isError, most: mostLines)
         case .text(let text, let isError): return self.text(text, isError: isError, most: isError ? mostErrorLines : mostLines)
         case .image(let source, let width): return image(outputImage(Data(base64Encoded: source, options: .ignoreUnknownCharacters), width: width))
         case .svg(let source): return image(NSImage(data: Data(source.utf8)))
@@ -87,14 +112,72 @@ struct PrintJob {
         }
     }
 
-    /// The text that HTML shows, without its scripts and styles.
+    /// The text that HTML shows, without its scripts and styles: a line for each block, as a browser would.
+    /// Read here rather than by WebKit's importer, which is slow and needs the main thread.
     static func plainText(_ html: String) -> String? {
-        let cleaned = html.replacing(#/(?is)<(script|style)\b.*?</\1\s*>/#, with: "")
-        guard let text = try? NSAttributedString(data: Data(cleaned.utf8), options: [
-            .documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue,
-        ], documentAttributes: nil) else { return nil }
-        return text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let s = Array(html.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        func find(_ text: String, from: Int) -> Int? {
+            let target = Array(text.unicodeScalars)
+            var at = from
+            while at + target.count <= s.count {
+                if s[at..<at + target.count].elementsEqual(target, by: { $0.properties.lowercaseMapping == $1.properties.lowercaseMapping }) { return at }
+                at += 1
+            }
+            return nil
+        }
+        while i < s.count {
+            let c = s[i]
+            if c == "<" {
+                if s[i...].starts(with: "<!--".unicodeScalars) {
+                    i = (find("-->", from: i + 4) ?? s.count - 3) + 3
+                    continue
+                }
+                guard let close = s[i...].firstIndex(of: ">") else { break }
+                let inside = String(String.UnicodeScalarView(s[(i + 1)..<close])).lowercased()
+                let ending = inside.hasPrefix("/")
+                let name = inside.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }
+                i = close + 1
+                if !ending, name == "script" || name == "style" {
+                    i = find("</\(name)", from: i).map { end in (s[end...].firstIndex(of: ">") ?? s.count - 1) + 1 } ?? s.count
+                } else if name == "li", !ending {
+                    out.append(contentsOf: "\n• ".unicodeScalars)
+                } else if blocks.contains(String(name)) {
+                    out.append("\n")
+                } else if ending, name == "td" || name == "th" {
+                    out.append(" ")
+                }
+            } else if c == "&", let end = s[i..<min(s.count, i + 12)].firstIndex(of: ";") {
+                let name = String(String.UnicodeScalarView(s[(i + 1)..<end]))
+                let number = name.hasPrefix("#x") || name.hasPrefix("#X") ? UInt32(name.dropFirst(2), radix: 16)
+                    : name.hasPrefix("#") ? UInt32(name.dropFirst()) : nil
+                if let scalar = number.flatMap(Unicode.Scalar.init) ?? entities[name] {
+                    out.append(scalar)
+                    i = end + 1
+                } else {
+                    out.append(c)
+                    i += 1
+                }
+            } else if c.properties.isWhitespace {
+                // Spaces and line breaks count as one space, as in a browser.
+                if out.last.map({ $0 != " " && $0 != "\n" }) ?? false { out.append(" ") }
+                i += 1
+            } else {
+                out.append(c)
+                i += 1
+            }
+        }
+        return String(out).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            .joined(separator: "\n")
     }
+
+    /// Tags that begin and end a line.
+    private static let blocks: Set = ["br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd",
+                                      "tr", "table", "pre", "blockquote", "section", "article", "header", "footer", "hr"]
+    private static let entities: [String: Unicode.Scalar] = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+                                                             "nbsp": " ", "copy": "©", "reg": "®", "mdash": "—", "ndash": "–",
+                                                             "hellip": "…", "times": "×", "middot": "·"]
 
     private static func image(_ image: NSImage?) -> Output {
         guard let image, image.size.width > 0, image.size.height > 0 else {

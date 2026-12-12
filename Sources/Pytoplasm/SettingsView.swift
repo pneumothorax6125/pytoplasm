@@ -24,7 +24,8 @@ final class SystemText {
     static let key = "FollowSystemTextSize"
 
     /// What the page's sizes are multiplied by. 1 at the Mac's usual size.
-    private(set) var scale: CGFloat = 1
+    /// Set by `refresh`, and by tests.
+    var scale: CGFloat = 1
 
     /// The Mac's body text is 13 points unless it was made larger or smaller.
     nonisolated static func scale(forBodySize size: CGFloat, follows: Bool) -> CGFloat {
@@ -59,6 +60,13 @@ final class SystemText {
     }
 }
 
+extension Zoom {
+    /// A stop as Settings names it, such as "125%".
+    static func label(_ stop: Double, locale: Locale = .current) -> String {
+        stop.formatted(.percent.locale(locale))
+    }
+}
+
 struct SettingsView: View {
     var body: some View {
         TabView {
@@ -87,7 +95,7 @@ private struct GeneralSettings: View {
                 .onChange(of: appearance) { Appearance.apply() }
                 LabeledContent("Accent color") { AccentSwatches() }
                 Picker("Notebook text size", selection: Binding(get: { state.zoom.stop }, set: { state.zoom.set($0) })) {
-                    ForEach(Zoom.stops, id: \.self) { Text("\(Int(($0 * 100).rounded())) %").tag($0) }
+                    ForEach(Zoom.stops, id: \.self) { Text(Zoom.label($0)).tag($0) }
                 }
                 Toggle("Follow the Mac’s text size", isOn: $followsSystem)
                     .onChange(of: followsSystem) { SystemText.shared.refresh() }
@@ -326,6 +334,7 @@ private struct PackagesView: View {
     @State private var installing = false
     @State private var message: String?
     @State private var failed = false
+    @FocusState private var typing: Bool
 
     private var shown: [PythonEnvironment.Package] {
         let all = packages ?? []
@@ -336,7 +345,9 @@ private struct PackagesView: View {
         VStack(spacing: 0) {
             HStack {
                 TextField("Package to install, such as pandas", text: $name)
-                    .textFieldStyle(.roundedBorder)
+                    .focused($typing)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .modifier(FieldWell(focused: typing))
                     .autocorrectionDisabled()
                     .onSubmit(install)
                 if installing { ProgressView().controlSize(.small) }

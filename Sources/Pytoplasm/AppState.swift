@@ -26,7 +26,8 @@ final class AppState {
     var selection: URL? {
         didSet {
             guard selection != oldValue else { return }
-            if selection.map(selected.contains) != true { selected = selection.map { [$0] } ?? [] }
+            // A line found in it stays selected, as the sidebar's row for it.
+            if selection.map({ shown in selected.contains { Self.file($0) == shown } }) != true { selected = selection.map { [$0] } ?? [] }
             openSelection()
         }
     }
@@ -34,12 +35,13 @@ final class AppState {
     /// not with several, a folder, or none.
     var selected: Set<URL> = [] {
         didSet {
-            guard selected.count == 1, let url = selected.first, url.pathExtension == "ipynb", selection != url else { return }
+            // A found line is shown by the sidebar, which knows what was searched.
+            guard selected.count == 1, let url = selected.first, url.fragment == nil, url.pathExtension == "ipynb", selection != url else { return }
             selection = url
         }
     }
     /// Where new notebooks and folders go.
-    var target: URL? { selected.count == 1 ? selected.first : selection }
+    var target: URL? { selected.count == 1 ? selected.first.map(Self.file) : selection }
     /// The folder selected alone in the sidebar, whose notebooks are shown as cards.
     var selectedFolder: FileNode? {
         guard selected.count == 1, let url = selected.first else { return nil }
@@ -78,9 +80,11 @@ final class AppState {
     @ObservationIgnored private let fixedRoot: Bool
     static let folderKey = "NotebooksFolder", environmentKey = "PythonEnvironment"
 
-    init(root: URL? = nil) {
+    /// A test can give a server that is never started.
+    init(root: URL? = nil, server: JupyterServer? = nil) {
         self.root = root ?? AppState.folder(AppState.folderKey, default: "~/notebooks")
         fixedRoot = root != nil
+        self.server = server
     }
 
     /// From Settings: another notebooks folder, or another Python environment. Open notebooks are saved first.
@@ -159,7 +163,10 @@ final class AppState {
                    FileManager.default.fileExists(atPath: last.path) {
                     selection = last
                     // This one is most likely used, so its Python does not wait.
-                    Task { await open[last]?.warmUp() }
+                    Task {
+                        await reading?.value
+                        await open[last]?.warmUp()
+                    }
                 }
                 try await server.start()
             } catch {
@@ -275,14 +282,54 @@ final class AppState {
         (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))?.isEmpty == true
     }
 
+    /// The notebook being read, to be shown when it is.
+    private(set) var loading: URL?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+
     private func openSelection() {
         guard let url = selection, url.pathExtension == "ipynb" else { return }
         UserDefaults.standard.set(url, forKey: "LastNotebook")
-        defer { warmUp(url) }
-        if let notebook = open[url] { return notebook.checkDisk() }
+        if let notebook = open[url] {
+            warmUp(url)
+            letGo(keeping: url)
+            return notebook.checkDisk()
+        }
         guard let server else { return }
-        do { open[url] = try Notebook(url: url, root: root, server: server) } catch {
-            problem = "Could not open \(url.lastPathComponent). \(error.localizedDescription)"
+        loading = url
+        let root = root
+        // A big notebook takes a while to read, so the window does not wait for it.
+        reading = Task {
+            let file = await Task.detached(priority: .userInitiated) { Result { try Notebook.read(url) } }.value
+            if loading == url { loading = nil }
+            // Passed over meanwhile, or opened another way.
+            guard selection == url, open[url] == nil, self.server === server else { return }
+            do { open[url] = try Notebook(url: url, root: root, server: server, file: file.get()) } catch {
+                problem = "Could not open \(url.lastPathComponent). \(error.localizedDescription)"
+                return
+            }
+            warmUp(url)
+            letGo(keeping: url)
+        }
+    }
+
+    /// The notebooks shown, the latest last.
+    @ObservationIgnored private var shown: [URL] = []
+    /// How many of the notebooks shown last stay open.
+    static let kept = 8
+
+    /// Older ones are let go when nothing would be lost, to free their memory. They are read again when shown.
+    private func letGo(keeping url: URL) {
+        shown.removeAll { $0 == url }
+        shown.append(url)
+        for old in shown.dropLast(Self.kept) {
+            guard let notebook = open[old] else {
+                shown.removeAll { $0 == old }
+                continue
+            }
+            guard notebook.isIdle, !windowed.contains(notebook.id) else { continue }
+            notebook.close()
+            open[old] = nil
+            shown.removeAll { $0 == old }
         }
     }
 
@@ -378,12 +425,33 @@ final class AppState {
 
     // MARK: Search in notebooks
 
+    /// A line a search found, as a row of the sidebar: its notebook, with the line after the #.
+    static func row(_ hit: NotebookSearch.Hit) -> URL {
+        var parts = URLComponents(url: hit.url, resolvingAgainstBaseURL: false)
+        parts?.fragment = "\(hit.cell):\(hit.line)"
+        return parts?.url ?? hit.url
+    }
+
+    /// The file a sidebar row is for: itself, or the notebook of a found line.
+    static func file(_ row: URL) -> URL {
+        guard row.fragment != nil, var parts = URLComponents(url: row, resolvingAgainstBaseURL: false) else { return row }
+        parts.fragment = nil
+        return parts.url ?? row
+    }
+
     /// Shows the cell a search found, with the text marked.
     func show(_ hit: NotebookSearch.Hit, query: String) {
         selection = hit.url
-        guard let notebook = open[hit.url] else { return }
-        if notebook.cells.indices.contains(hit.cell) { notebook.selection = notebook.cells[hit.cell].id }
-        notebook.finder.use(query)
+        func reveal(_ notebook: Notebook) {
+            if notebook.cells.indices.contains(hit.cell) { notebook.selection = notebook.cells[hit.cell].id }
+            notebook.finder.use(query)
+        }
+        if let notebook = open[hit.url] { return reveal(notebook) }
+        // One that is not open yet is being read.
+        Task {
+            await reading?.value
+            if selection == hit.url, let notebook = open[hit.url] { reveal(notebook) }
+        }
     }
 
     // MARK: Folders

@@ -5,6 +5,10 @@ import SwiftUI
 struct OutlineView: View {
     let notebook: Notebook
     let close: () -> Void
+    /// The heading the arrow keys are on. Return or a click goes to it.
+    @State private var chosen: Cell.ID?
+
+    private static let rowHeight: CGFloat = 26
 
     var body: some View {
         let items = notebook.outline
@@ -14,45 +18,50 @@ struct OutlineView: View {
                                        description: Text("Markdown cells that begin with # show here."))
                     .frame(height: 180)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        // Indented from the highest level that is there, so that a notebook of ## starts at the edge.
-                        let top = items.map(\.level).min() ?? 1
-                        ForEach(items) { item in OutlineRow(item: item, indent: item.level - top, selected: item.id == notebook.selection) {
-                            notebook.show(item.id)
-                            close()
-                        } }
-                    }
-                    .padding(6)
+                // Indented from the highest level that is there, so that a notebook of ## starts at the edge.
+                let top = items.map(\.level).min() ?? 1
+                // A list, so that the arrow keys move through it and Return goes, as in the Variables.
+                List(items, selection: $chosen) { item in
+                    OutlineRow(item: item, indent: item.level - top)
+                        // A click goes at once: this is a list to jump from, not one to pick in.
+                        .simultaneousGesture(TapGesture().onEnded { go(item.id) })
+                        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                        .listRowSeparator(.hidden)
                 }
-                .frame(maxHeight: 420)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, Self.rowHeight)
+                .contextMenu(forSelectionType: Cell.ID.self) { _ in } primaryAction: { ids in
+                    if let id = ids.first { go(id) }
+                }
+                .frame(height: min(CGFloat(items.count) * Self.rowHeight + 12, 420))
+                .onAppear { chosen = items.first { $0.id == notebook.selection }?.id }
             }
         }
         .frame(width: 320)
+    }
+
+    private func go(_ id: Cell.ID) {
+        notebook.show(id)
+        close()
     }
 }
 
 private struct OutlineRow: View {
     let item: Notebook.OutlineItem
     let indent: Int
-    let selected: Bool
-    let action: () -> Void
-    @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            Text(item.title.isEmpty ? "Untitled" : item.title)
-                .font(.system(size: 13 * SystemText.shared.scale, weight: indent == 0 ? .semibold : .regular))
-                .foregroundStyle(indent < 2 ? .primary : .secondary)
-                .lineLimit(1).truncationMode(.tail)
-                .padding(.leading, CGFloat(indent) * 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8).frame(height: 26)
-                .background(selected ? Theme.accent.opacity(0.15) : Color.primary.opacity(hovering ? 0.06 : 0), in: .rect(cornerRadius: 7))
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .accessibilityLabel("\(item.title), heading level \(item.level)")
+        Text(item.title.isEmpty ? "Untitled" : item.title)
+            .font(.system(size: 13 * SystemText.shared.scale, weight: indent == 0 ? .semibold : .regular))
+            .foregroundStyle(indent < 2 ? .primary : .secondary)
+            .lineLimit(1).truncationMode(.tail)
+            .padding(.leading, CGFloat(indent) * 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 2)
+            .contentShape(.rect)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel("\(item.title), heading level \(item.level)")
     }
 }

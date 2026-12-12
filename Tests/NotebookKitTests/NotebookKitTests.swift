@@ -257,6 +257,63 @@ final class NotebookKitTests: XCTestCase {
         for open in ["'abc", "\"\"\"abc", "'\\", "@", "r'"] { _ = PythonHighlighter.tokens(open) }
     }
 
+    /// Tokens kept from edit to edit are those of the whole text tokenized at once,
+    /// also when a quote opens or closes a string over many lines.
+    func testTokensKeptWhileEditingAreThoseOfTheWholeText() {
+        var state: UInt64 = 7
+        func random(_ range: ClosedRange<Int>) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return range.lowerBound + Int((state ^ (state >> 29)) % UInt64(range.count))
+        }
+        let pieces = ["x", "'", "\"", "#", "\n", "\n", " ", "def ", "class ", "1", ".5", "\"\"\"", "'''", "\\", "@", "f'", "é", "日本",
+                      "", "=", "(", "\r\n", "    return 'a' # b\n", "s = \"\"\"\nmany\nlines\n\"\"\"\n"]
+        var text = "def f(x):\n    '''doc\n    more'''\n    return 'a' # b\n@dec\nclass A: pass\n"
+        var kept = PythonTokens()
+        kept.update(text)
+        func same(_ a: [(range: NSRange, token: PythonHighlighter.Token)], _ b: [(range: NSRange, token: PythonHighlighter.Token)]) -> Bool {
+            a.count == b.count && zip(a, b).allSatisfy { $0.range == $1.range && $0.token == $1.token }
+        }
+        for step in 0..<4_000 {
+            let units = Array(text.utf16)
+            let start = random(0...units.count)
+            let end = min(units.count, start + random(0...3) * random(0...3))
+            let edited = String(decoding: units[..<start], as: UTF16.self) + pieces[random(0...pieces.count - 1)]
+                + String(decoding: units[end...], as: UTF16.self)
+            // Edits that split a letter leave the text as it is in UTF-16 anyway.
+            text = edited
+            if text.utf16.count > 2_000 { text = String(decoding: Array(text.utf16)[..<1_000], as: UTF16.self) }
+            kept.update(text)
+            let whole = PythonHighlighter.tokens(text)
+            XCTAssertTrue(same(kept.tokens, whole), "step \(step): \(text.debugDescription)")
+            if !same(kept.tokens, whole) { return }
+            let at = random(0...text.utf16.count)
+            let before = String(decoding: Array(text.utf16)[..<at], as: UTF16.self)
+            let last = PythonHighlighter.tokens(before + " ").last
+            let open = last.map { ($0.token == .string || $0.token == .comment) && NSMaxRange($0.range) > at } ?? false
+            XCTAssertEqual(kept.inText(before: at), open, "step \(step) at \(at): \(text.debugDescription)")
+        }
+    }
+
+    /// A letter typed in a long cell tokenizes its own line again, not the whole cell.
+    func testATypedLetterTokenizesItsLine() {
+        let lines = (0..<2_000).map { "value_\($0) = compute(\($0), 'text') # note" }
+        var text = lines.joined(separator: "\n")
+        var kept = PythonTokens()
+        kept.update(text)
+        let middle = lines[..<1_000].joined(separator: "\n").utf16.count + 5
+        text = String(decoding: Array(text.utf16)[..<middle] + Array("x".utf16) + Array(text.utf16)[middle...], as: UTF16.self)
+        kept.update(text)
+        XCTAssertLessThan(kept.tokenized, 200)
+        XCTAssertTrue(kept.tokens.count == PythonHighlighter.tokens(text).count)
+        XCTAssertFalse(kept.inText(before: middle + 1))
+        XCTAssertLessThan(kept.tokenized, 200, "Whether a quote opens a string: from where its line begins")
+        // A quote that opens a string over many lines reaches as far as the string does.
+        text = "\"\"\"\n" + text
+        kept.update(text)
+        XCTAssertTrue(kept.inText(before: middle + 4))
+        XCTAssertEqual(kept.tokens.count, PythonHighlighter.tokens(text).count)
+    }
+
     func testTerminalText() {
         XCTAssertEqual(TerminalText.runs("a\u{1B}[1;31mb\u{1B}[0mc"),
                        [.init(text: "a"), .init(text: "b", color: 1, bold: true), .init(text: "c")])
@@ -297,6 +354,20 @@ final class NotebookKitTests: XCTestCase {
             }
             XCTAssertEqual(shown(pieces), shown([source]), source.debugDescription)
         }
+    }
+
+    /// A text that grows is parsed as it would be all at once, at every length.
+    func testMarkdownThatArrivesIsParsedAsAWhole() {
+        let text = "# Title\n\nWords and *more*.\r\n\r\n```python\nx = 1\n\nif x < 2:\n    y = 3\n```\n\n- a\n- b\n\n"
+            + "| a | b |\n|---|---|\n| 1 | 2 |\n\n> said\n> more\n\n$$\nE = mc^2\n$$\n\nI <3 this, as 2 < 3.\n\n"
+            + "~~~\n```\n\n~~~\n\nA <b>bold\n\nword</b> and <!-- a\n\nnote --> here.\n\nAfter.\n"
+        var stream = MarkdownStream()
+        for end in 0...text.unicodeScalars.count {
+            let shown = String(text.unicodeScalars.prefix(end))
+            XCTAssertEqual(stream.blocks(shown), MarkdownBlock.parseAfresh(shown), shown)
+        }
+        // Started over, as when asked again.
+        XCTAssertEqual(stream.blocks("New"), [.paragraph("New")])
     }
 
     func testTablesAndMarkdown() {

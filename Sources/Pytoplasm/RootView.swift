@@ -7,6 +7,7 @@ struct RootView: View {
     @State private var folderName = ""
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -32,16 +33,19 @@ struct RootView: View {
                             Text("A notebook is shown in one place at a time.")
                         } actions: {
                             Button("Show Its Window") { openWindow(id: NotebookWindow.id, value: elsewhere.id) }
-                                .buttonStyle(.glassProminent).buttonBorderShape(.capsule)
+                                .buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Theme.accent)
                             Button("Show It Here") { dismissWindow(id: NotebookWindow.id, value: elsewhere.id) }
                         }
+                    } else if state.loading != nil, state.loading == state.selection {
+                        // Being read, which is quick but for a big one.
+                        Color.clear
                     } else {
                         ContentUnavailableView {
                             Label("No Notebook Open", systemImage: "book.closed")
                         } description: {
                             Text("Choose one in the sidebar.")
                         } actions: {
-                            Button("New Notebook") { state.newNotebook() }.buttonStyle(.glassProminent).buttonBorderShape(.capsule)
+                            Button("New Notebook") { state.newNotebook() }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Theme.accent)
                         }
                     }
                 }
@@ -55,18 +59,17 @@ struct RootView: View {
             VStack(spacing: 8) {
                 if let problem = state.problem {
                     NoticeBar(kind: .problem, text: problem) { state.problem = nil }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .transition(Motion(reduced: reduceMotion).slide(from: .bottom))
                 }
                 if let notice = state.notice {
-                    NoticeBar(kind: .done, text: notice) { state.notice = nil }
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    NoticeBar(kind: .done, text: notice, fadesAfter: 6) { state.notice = nil }
+                        .transition(Motion(reduced: reduceMotion).slide(from: .bottom))
                 }
             }
             .padding(.bottom, 14)
         }
         .animation(.snappy(duration: 0.2), value: state.problem)
         .animation(.snappy(duration: 0.2), value: state.notice)
-        .modifier(FadingNotice(text: state.notice, seconds: 6) { state.notice = nil })
         .alert(state.deleting.count == 1 ? "Move “\(Self.name(state.deleting[0]))” to the Trash?" : "Move \(state.deleting.count) items to the Trash?",
                isPresented: Binding(get: { !state.deleting.isEmpty }, set: { if !$0 { state.deleting = [] } }),
                presenting: state.deleting) { urls in
@@ -113,13 +116,13 @@ private struct FailureView: View {
             Text(message).font(.title3).textSelection(.enabled)
             if !log.isEmpty {
                 ScrollView {
-                    Text(log).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    Text(log).font(.system(size: Theme.size(11), design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(10)
                 }
                 .frame(width: 560, height: 200)
-                .background(Theme.fill, in: .rect(cornerRadius: 10))
+                .background(Theme.fill, in: .rect(cornerRadius: Theme.Radius.well))
             }
-            Button("Try Again", action: retry).buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
+            Button("Try Again", action: retry).buttonStyle(.glassProminent).tint(Theme.accent).keyboardShortcut(.defaultAction)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -199,6 +202,14 @@ private struct Sidebar: View {
     @Environment(\.openWindow) private var openWindow
     /// Lines in the notebooks that have the searched text.
     @State private var hits: [NotebookSearch.Hit] = []
+    /// What the hits are for. Until they come, the list is not said to be empty.
+    @State private var searched = ""
+
+    /// Neither a name nor a line has the text, now that the notebooks were looked through.
+    private var nothingFound: Bool {
+        !search.isEmpty && searched == search && hits.isEmpty
+            && !flat(state.files).contains { $0.name.localizedStandardContains(search) }
+    }
 
     private func flat(_ nodes: [FileNode]) -> [FileNode] { nodes.flatMap { $0.children.map(flat) ?? [$0] } }
 
@@ -213,43 +224,51 @@ private struct Sidebar: View {
             if search.isEmpty {
                 OutlineGroup(state.files, children: \.children) { row($0) }
             } else {
-                let named = flat(state.files).filter { $0.name.localizedCaseInsensitiveContains(search) }
+                let named = flat(state.files).filter { $0.name.localizedStandardContains(search) }
                 if !named.isEmpty {
                     Section("Names") { ForEach(named) { row($0, place: place($0.url)) } }
                 }
                 if !hits.isEmpty {
                     Section("In Notebooks") {
+                        // Rows of the list, so that the arrow keys reach them. Selecting one shows it.
                         ForEach(hits) { hit in
-                            Button { state.show(hit, query: search.trimmingCharacters(in: .whitespacesAndNewlines)) } label: {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(hit.line).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.tail)
-                                    Text("\(hit.url.deletingPathExtension().lastPathComponent), cell \(hit.cell + 1)")
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(.rect)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(hit.line).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.tail)
+                                Text("\(hit.url.deletingPathExtension().lastPathComponent), cell \(hit.cell + 1)")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .tag(AppState.row(hit))
                         }
                     }
                 }
             }
         }
+        .overlay {
+            if nothingFound { ContentUnavailableView.search(text: search) }
+        }
+        .onChange(of: state.selected) {
+            guard state.selected.count == 1, let row = state.selected.first, row.fragment != nil,
+                  let hit = hits.first(where: { AppState.row($0) == row }) else { return }
+            state.show(hit, query: search.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         // Reads the files only when typing pauses, and off the main thread.
         .task(id: search) {
             let query = search, files = flat(state.files).filter(\.isNotebook).map(\.url)
-            guard query.trimmingCharacters(in: .whitespaces).count >= 2 else { hits = []; return }
+            guard query.trimmingCharacters(in: .whitespaces).count >= 2 else { hits = []; searched = query; return }
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
             let found = await Task.detached(priority: .userInitiated) { NotebookSearch.search(query, in: files) }.value
-            if !Task.isCancelled { hits = found }
+            if !Task.isCancelled { (hits, searched) = (found, query) }
         }
         .background { SidebarDrop.PlaceAnchor(drop: drop) }
         .overlay { SidebarDrop.Highlight(drop: drop).allowsHitTesting(false) }
         .onDrop(of: [DraggedNotebook.type, .fileURL], delegate: drop)
         .onAppear { drop.state = state }
         // For the rows. The empty space has its own.
-        .contextMenu(forSelectionType: URL.self) { urls in
+        .contextMenu(forSelectionType: URL.self) { rows in
+            // A found line stands for its notebook.
+            let urls = Set(rows.map(AppState.file))
             if urls.count == 1, let url = urls.first {
                 Button("New Notebook") { state.newNotebook(at: url) }
                 Button("New Practice Notebook…") { state.newPractice(at: url) }
@@ -281,9 +300,13 @@ private struct Sidebar: View {
                 ("New Folder…", { state.askForFolder(at: nil) }),
             ])
         }
-        .onDeleteCommand { state.askToDelete(state.selected) }
+        .onDeleteCommand { state.askToDelete(Set(state.selected.map(AppState.file))) }
         // Searching hides rows, which must not stay selected unseen.
-        .onChange(of: search) { if state.selected.count > 1 { state.selected = state.selection.map { [$0] } ?? [] } }
+        .onChange(of: search) {
+            if state.selected.count > 1 || state.selected.contains(where: { $0.fragment != nil }) {
+                state.selected = state.selection.map { [$0] } ?? []
+            }
+        }
         // Larger or smaller with the Mac's text size. At its usual size, the sidebar's own font.
         .font(SystemText.shared.scale == 1 ? nil : .system(size: 13 * SystemText.shared.scale))
         .searchable(text: $search, placement: .sidebar, prompt: "Search Notebooks")
@@ -387,7 +410,7 @@ private final class SidebarDrop: DropDelegate {
 
         var body: some View {
             if let rect = drop.highlight {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: Theme.Radius.well)
                     .fill(Theme.accent.opacity(0.2))
                     .strokeBorder(Theme.accent, lineWidth: 1.5)
                     .frame(width: max(0, rect.width - 20), height: rect.height)
@@ -496,8 +519,12 @@ private struct SidebarRow: View {
         HStack {
             Label {
                 if renaming {
+                    // A well with the accent's rim, as the app's other fields, not AppKit's grey bezel.
                     TextField("Name", text: $newName)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
+                        .padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Theme.page, in: .rect(cornerRadius: Theme.Radius.chip))
+                        .overlay { RoundedRectangle(cornerRadius: Theme.Radius.chip).strokeBorder(Theme.accent.opacity(0.6), lineWidth: 2) }
                         .focused($typing)
                         .onSubmit { state.rename(node.url, to: newName) }
                         .onExitCommand { state.renaming = nil }

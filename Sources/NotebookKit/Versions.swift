@@ -30,21 +30,18 @@ public enum Versions {
         return folder.appendingPathComponent(digest.prefix(12).map { String(format: "%02x", $0) }.joined(), isDirectory: true)
     }
 
-    private static func name(_ date: Date) -> String {
+    /// Made once: making one takes longer than using it. DateFormatter is safe to share between threads.
+    private static let format: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(identifier: "UTC")
         format.dateFormat = "yyyyMMdd-HHmmss"
-        return format.string(from: date)
-    }
+        return format
+    }()
 
-    private static func date(_ name: String) -> Date? {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(identifier: "UTC")
-        format.dateFormat = "yyyyMMdd-HHmmss"
-        return format.date(from: name)
-    }
+    private static func name(_ date: Date) -> String { format.string(from: date) }
+
+    private static func date(_ name: String) -> Date? { format.date(from: name) }
 
     /// The newest first.
     public static func list(for url: URL) -> [Version] {
@@ -60,13 +57,14 @@ public enum Versions {
     /// Copies the file as it is on disk now. Not if it is the same as the last copy, and unless `always`,
     /// not sooner than ten minutes after it. Returns whether a copy was made.
     @discardableResult
-    public static func keep(_ url: URL, now: Date = Date(), always: Bool = false) -> Bool {
-        guard let folder = folder(for: url), let data = try? Data(contentsOf: url), !data.isEmpty else { return false }
+    public static func keep(_ url: URL, now: Date = Date(), always: Bool = false,
+                            read: (URL) -> Data? = { try? Data(contentsOf: $0) }) -> Bool {
+        guard let folder = folder(for: url) else { return false }
         let kept = list(for: url)
-        if let last = kept.first {
-            if !always, now.timeIntervalSince(last.date) < interval { return false }
-            if (try? Data(contentsOf: last.url)) == data { return false }
-        }
+        // Before reading the file, which can be large.
+        if let last = kept.first, !always, now.timeIntervalSince(last.date) < interval { return false }
+        guard let data = read(url), !data.isEmpty else { return false }
+        if let last = kept.first, (try? Data(contentsOf: last.url)) == data { return false }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             var date = now

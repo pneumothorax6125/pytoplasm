@@ -24,7 +24,7 @@ struct TerminalView: View {
             OutputText(content: content, zoom: zoom, family: CodeFont.shared.family, maxLines: expanded ? OutputScrollView.expandedLines : OutputScrollView.boxLines,
                        marks: marks, finder: finder, click: click, long: $long)
                 .padding(long ? 6 * zoom : 0)
-                .overlay { if long { RoundedRectangle(cornerRadius: 8 * zoom).strokeBorder(Theme.line) } }
+                .overlay { if long { RoundedRectangle(cornerRadius: Theme.Radius.well * zoom).strokeBorder(Theme.line) } }
             if long {
                 Button(expanded ? "Collapse" : "Expand") { expanded.toggle() }
                     .buttonStyle(.link).font(.system(size: 12 * zoom))
@@ -99,7 +99,7 @@ final class OutputScrollView: NSScrollView {
 
     private var buffer = TerminalBuffer()
     private weak var stream: StreamText?
-    private var consumed = 0
+    private var place = StreamText.Place()
     private var plain: String?
     private var flushing = false
     private var following = true
@@ -178,7 +178,7 @@ final class OutputScrollView: NSScrollView {
 
     private func reset() {
         buffer = TerminalBuffer()
-        consumed = 0
+        place = StreamText.Place()
         measured = nil
         if isLong { reportLong() }
         isLong = false
@@ -197,9 +197,9 @@ final class OutputScrollView: NSScrollView {
     }
 
     private func flush() {
-        guard let stream, consumed < stream.chunks.count else { return }
-        let new = stream.chunks[consumed...].joined()
-        consumed = stream.chunks.count
+        guard let stream, let (new, fresh) = stream.unread(&place, by: self) else { return }
+        // Very long output was cut short: all of it is shown again, in place of what was.
+        if fresh { buffer = TerminalBuffer() }
         append(new)
     }
 

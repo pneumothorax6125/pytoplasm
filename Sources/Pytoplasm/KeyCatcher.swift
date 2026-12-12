@@ -109,8 +109,14 @@ struct KeyCatcher: NSViewRepresentable {
         }
 
         func handle(_ event: NSEvent, in window: NSWindow?) -> Bool {
-            guard let notebook, let window, window === self.window, window.attachedSheet == nil,
-                  notebook.editing == nil else { return false }
+            guard let notebook, let window, window === self.window, window.attachedSheet == nil else { return false }
+            // Command-= zooms in as the menu's Command-Plus does, which on most keyboards needs Shift. Also while editing.
+            if event.modifierFlags.intersection([.shift, .command, .option, .control]) == .command,
+               event.charactersIgnoringModifiers == "=", let zoom {
+                if zoom.canZoomIn { zoom.zoomIn() }
+                return true
+            }
+            guard notebook.editing == nil else { return false }
             let focus = window.firstResponder
             // Keys typed in the tutor's text must not change the notebook.
             if let text = focus as? NSTextView, text.isEditable || text is TutorTextView { return false }
@@ -134,6 +140,9 @@ struct KeyCatcher: NSViewRepresentable {
                 let offset = event.keyCode == 126 ? -1 : 1
                 if flags == .shift { notebook.extendSelection(offset: offset) } else { notebook.select(offset: offset) }
                 return true
+            case 123, 124: // Left folds the section the cell is in, Right shows it again.
+                guard flags.isEmpty, !(focus is NSControl), !(focus is NSTextView) else { return false }
+                return event.keyCode == 123 ? notebook.foldSelected() : notebook.unfoldSelected()
             default:
                 // The cells' own undo, and all of them selected. In a text field these keys stay its own.
                 if flags.contains(.command), flags.isSubset(of: [.command, .shift]), !(focus is NSControl), !(focus is NSTextView) {

@@ -110,7 +110,7 @@ public final class ClaudeSession {
             do {
                 for try await line in lines {
                     // Lines can be long, so they are read here.
-                    guard let json = try? JSON.parse(Data(line.utf8)), Self.matters(json) else { continue }
+                    guard !Self.ignored(line), let json = try? JSON.parse(Data(line.utf8)), Self.matters(json) else { continue }
                     await self?.take(json)
                 }
             } catch { problem = error }
@@ -182,6 +182,14 @@ public final class ClaudeSession {
         case "result", "control_request": true
         default: false
         }
+    }
+
+    /// Whole messages and tool results can be long, and are not needed. Claude Code writes the type first;
+    /// a line that starts any other way is read to find out.
+    private nonisolated static func ignored(_ line: String) -> Bool {
+        guard line.hasPrefix("{\"type\":\"") else { return false }
+        let type = String(decoding: line.utf8.dropFirst(9).prefix { $0 != 0x22 }, as: UTF8.self)
+        return !["stream_event", "result", "control_request"].contains(type)
     }
 
     private func take(_ json: JSON) async {
@@ -309,6 +317,33 @@ public final class ClaudeSession {
     }
 }
 
+/// Cuts what Claude Code prints into lines. Not at other separators, which JSON text may hold.
+/// Each read costs its own length, however many lines it holds.
+struct LineSplitter {
+    private var rest = Data()
+
+    mutating func feed(_ data: Data) -> [String] {
+        var lines: [String] = []
+        // Only the new bytes are searched: the rest holds no line break.
+        var start = rest.endIndex
+        rest += data
+        var lineStart = rest.startIndex
+        while let end = rest[start...].firstIndex(of: 0x0A) {
+            lines.append(String(decoding: rest[lineStart..<end], as: UTF8.self))
+            lineStart = end + 1
+            start = lineStart
+        }
+        if lineStart > rest.startIndex { rest = Data(rest[lineStart...]) }
+        return lines
+    }
+
+    /// What came after the last line break.
+    mutating func finish() -> String? {
+        defer { rest = Data() }
+        return rest.isEmpty ? nil : String(decoding: rest, as: UTF8.self)
+    }
+}
+
 /// The real one.
 public final class LiveClaude: ClaudeProcess, @unchecked Sendable {
     public let lines: AsyncThrowingStream<String, Error>
@@ -360,18 +395,13 @@ public final class LiveClaude: ClaudeProcess, @unchecked Sendable {
         try process.run()
         let reader = stdout.fileHandleForReading, complaints = stderr.fileHandleForReading
         Thread.detachNewThread {
-            // Not at other separators, which JSON text may hold.
-            var rest = Data()
+            var splitter = LineSplitter()
             while true {
                 let data = reader.availableData
                 if data.isEmpty { break }
-                rest += data
-                while let end = rest.firstIndex(of: 0x0A) {
-                    out.yield(String(decoding: rest[rest.startIndex..<end], as: UTF8.self))
-                    rest = Data(rest[(end + 1)...])
-                }
+                splitter.feed(data).forEach { out.yield($0) }
             }
-            if !rest.isEmpty { out.yield(String(decoding: rest, as: UTF8.self)) }
+            if let last = splitter.finish() { out.yield(last) }
             out.finish()
         }
         Thread.detachNewThread { [weak self] in

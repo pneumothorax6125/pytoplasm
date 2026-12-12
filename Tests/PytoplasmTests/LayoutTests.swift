@@ -59,6 +59,25 @@ final class KeyTests: XCTestCase {
         press("z"); XCTAssertEqual(notebook.cells.count, 3)
     }
 
+    /// Left folds the section the selected cell is in, Right shows it again, as in JupyterLab.
+    func testArrowsFoldAndShowSections() {
+        press("1")
+        press("b"); press("b")
+        XCTAssertEqual(notebook.selection, notebook.cells[2].id)
+        let left = "\u{F702}", right = "\u{F703}", arrow: NSEvent.ModifierFlags = [.function, .numericPad]
+        XCTAssertTrue(press(left, code: 123, arrow))
+        XCTAssertTrue(notebook.cells[0].isCollapsed, "the heading above is folded")
+        XCTAssertEqual(notebook.selection, notebook.cells[0].id)
+        XCTAssertEqual(notebook.visibleCells.count, 1)
+        XCTAssertTrue(press(right, code: 124, arrow))
+        XCTAssertFalse(notebook.cells[0].isCollapsed)
+        XCTAssertEqual(notebook.visibleCells.count, 3)
+        // On the heading itself, and nothing to show on a section that is open.
+        XCTAssertFalse(press(right, code: 124, arrow))
+        XCTAssertTrue(press(left, code: 123, arrow))
+        XCTAssertTrue(notebook.cells[0].isCollapsed)
+    }
+
     func testHoldingDDeletesNothing() {
         press("b"); press("b")
         press("d"); for _ in 0..<6 { press("d", held: true) }
@@ -123,6 +142,32 @@ final class KeyTests: XCTestCase {
                                      charactersIgnoringModifiers: "/", isARepeat: false, keyCode: 26)!
         XCTAssertTrue(editor.performKeyEquivalent(with: event))
         XCTAssertEqual(editor.string, "# x = 1")
+    }
+
+    /// Command-= zooms in, as Command-Plus does: on most keyboards Plus needs Shift. Also while a cell is edited.
+    func testCommandEqualsZoomsIn() {
+        let name = "pytoplasm-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let zoom = Zoom(defaults: defaults)
+        catcher.zoom = zoom
+        XCTAssertTrue(press("=", code: 24, .command))
+        XCTAssertEqual(zoom.stop, 1.25)
+        notebook.edit(notebook.cells[0])
+        XCTAssertTrue(press("=", code: 24, .command))
+        XCTAssertEqual(zoom.stop, 1.5)
+        XCTAssertFalse(press("=", code: 24, [.command, .option]), "another key")
+    }
+
+    /// The menus' keys are not ones macOS gives every app: Help's search (Shift-Command-/) and Show Toolbar (Option-Command-T).
+    func testMenuShortcutsLeaveTheSystemsOwn() {
+        let systems: [(KeyEquivalent, EventModifiers)] = [("/", [.command, .shift]), ("?", .command), ("t", [.command, .option])]
+        for shortcut in [MenuKeys.tutor, MenuKeys.keyboardShortcuts] {
+            XCTAssertFalse(systems.contains { $0.0 == shortcut.key && $0.1 == shortcut.modifiers }, "\(shortcut)")
+        }
+        // Help > Keyboard Shortcuts says the tutor's key as it is now.
+        let rows = ShortcutsView.groups.flatMap(\.rows)
+        XCTAssertEqual(rows.first { $0.what == "Show or hide the tutor" }?.keys, "⌃ ⌘ T")
     }
 }
 

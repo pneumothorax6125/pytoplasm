@@ -32,13 +32,40 @@ public final class Debugger {
     public private(set) var isOn = false
     public private(set) var isStarting = false
     /// Where the code waits, while it waits.
-    public private(set) var stopped: Stop?
+    public internal(set) var stopped: Stop?
     /// The frame whose variables are shown.
-    public private(set) var frame: Frame?
+    public internal(set) var frame: Frame? {
+        didSet {
+            guard frame?.cell != oldValue?.cell || frame?.line != oldValue?.line else { return }
+            if let old = oldValue?.cell { marks(old).stopped = nil }
+            if let new = frame?.cell { marks(new).stopped = frame?.line }
+        }
+    }
     public private(set) var variables: [Value] = []
     public private(set) var problem: String?
-    /// By cell, the lines to stop at.
-    public private(set) var breakpoints: [UUID: Set<Int>] = [:]
+    /// By cell, the lines to stop at. Watched through `lines(in:)`, cell by cell.
+    @ObservationIgnored public private(set) var breakpoints: [UUID: Set<Int>] = [:] {
+        didSet {
+            for id in Set(breakpoints.keys).union(oldValue.keys) where breakpoints[id] != oldValue[id] {
+                marks(id).lines = breakpoints[id] ?? []
+            }
+        }
+    }
+
+    /// A cell's breakpoints and the line stopped at in it, apart from the other cells',
+    /// so that a breakpoint or a step redraws only the cells it is in.
+    @MainActor @Observable final class Marks {
+        var lines: Set<Int> = []
+        var stopped: Int?
+    }
+    @ObservationIgnored private var byCell: [UUID: Marks] = [:]
+
+    private func marks(_ id: UUID) -> Marks {
+        if let marks = byCell[id] { return marks }
+        let marks = Marks()
+        byCell[id] = marks
+        return marks
+    }
 
     @ObservationIgnored weak var client: KernelClient?
     /// The file the kernel compiles each cell to, by cell.
@@ -110,7 +137,10 @@ public final class Debugger {
     /// Breakpoints on their way to the kernel. Stepping waits for them.
     @ObservationIgnored private var sending: Task<Void, Never>?
 
-    public func lines(in cell: Cell) -> Set<Int> { breakpoints[cell.id] ?? [] }
+    public func lines(in cell: Cell) -> Set<Int> { marks(cell.id).lines }
+
+    /// The line the shown frame is at, if it is in this cell.
+    public func stoppedLine(in cell: Cell) -> Int? { marks(cell.id).stopped }
 
     func clear(_ cell: Cell) { breakpoints[cell.id] = nil }
 

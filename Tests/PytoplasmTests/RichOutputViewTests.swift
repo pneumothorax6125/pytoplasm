@@ -25,6 +25,36 @@ final class RichOutputViewTests: XCTestCase {
         ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { find(type, in: $0) }
     }
 
+    /// Drawn again, a Markdown text is not read again. Its blocks stay who they are when one is added above.
+    func testMarkdownIsMadeOnceForEachText() {
+        let source = "# Head \(UUID())\n\nSome **bold** and `code`\n\n```python\nx = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+        let finder = NotebookFinder()
+        host(MarkdownView(source: source, place: FindPlace(cell: UUID()), finder: finder))
+        let made = MarkdownPage.of(source).made
+        XCTAssertGreaterThan(made, 0)
+        host(MarkdownView(source: source, place: FindPlace(cell: UUID()), finder: finder))
+        XCTAssertEqual(MarkdownPage.of(source).made, made, "nothing read again")
+
+        let before = MarkdownPage.of("a\n\n![p](x.png)\n\nb").blocks.map(\.id)
+        let after = MarkdownPage.of("new\n\na\n\n![p](x.png)\n\nb").blocks.map(\.id)
+        XCTAssertEqual(Array(after.dropFirst()), before)
+    }
+
+    func testMarkdownPicturesDecodeOffTheMainThread() async throws {
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        nonisolated(unsafe) var onMain: [Bool] = []
+        decodingImage = { onMain.append(Thread.isMainThread) }
+        defer { decodingImage = nil }
+        let images = MarkdownImages(folder: nil, attachments: .dict(["a.png": .dict(["image/png": .string(png.base64EncodedString())])]))
+        host(MarkdownView(source: "![p](attachment:a.png)", place: FindPlace(cell: UUID()), finder: NotebookFinder())
+            .environment(\.markdownImages, images))
+        for _ in 0..<100 where onMain.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(onMain.isEmpty)
+        XCTAssertFalse(onMain.contains(true), "decoded on the main thread")
+    }
+
     func testMathIsDrawn() throws {
         let inline = try XCTUnwrap(MathRenderer.draw("\\frac{a}{b} + x_1^2", size: 14, display: false))
         let display = try XCTUnwrap(MathRenderer.draw("\\frac{a}{b} + x_1^2", size: 14, display: true))
@@ -113,6 +143,22 @@ final class RichOutputViewTests: XCTestCase {
         XCTAssertEqual(text, "Chart")
     }
 
+    /// Content its scripts add later is still told, without the page asking again and again.
+    func testHTMLPageFollowsContentThatGrowsLater() async throws {
+        XCTAssertFalse(HTMLOutput.sizeScript.contains("setInterval"), "Each page woke twice a second")
+        let html = "<div id=\"box\" style=\"height: 60px\">Chart</div><script>setTimeout(() => { document.getElementById('box').style.height = '300px' }, 400)</script>"
+        host(HTMLOutput(html: html))
+        let clock = ContinuousClock(), start = clock.now
+        var page: WKWebView?
+        while clock.now - start < .seconds(10) {
+            window.contentView!.layoutSubtreeIfNeeded()
+            page = find(WKWebView.self, in: window.contentView!).first
+            if let page, abs(page.frame.height - 300) < 2 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(try XCTUnwrap(page).frame.height, 300, accuracy: 2)
+    }
+
     func testExportingPDFWritesPages() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nbpdf-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -172,6 +218,14 @@ final class RichOutputViewTests: XCTestCase {
         // Far behind, it takes bigger steps.
         let long = String(repeating: "word ", count: 200)
         XCTAssertGreaterThanOrEqual(AnswerPacer.next(shown: 0, in: long), 200)
+    }
+
+    /// Each tick looks at what it lets out, not at all of a long answer.
+    func testPacerStepIsQuickInALongAnswer() {
+        let long = String(repeating: "word ", count: 100_000)
+        let start = ContinuousClock.now
+        for shown in stride(from: 400_000, to: 400_500, by: 5) { _ = AnswerPacer.next(shown: shown, in: long) }
+        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(50))
     }
 
     func testPacerCatchesUpAndShowsSavedAnswersAtOnce() async throws {
@@ -235,5 +289,112 @@ final class RichOutputViewTests: XCTestCase {
 
     func testPrintingHTMLPrintsItsText() {
         XCTAssertEqual(PrintJob.plainText("<style>p{}</style><p>Hello <b>there</b></p><script>alert(1)</script>"), "Hello there")
+    }
+}
+
+/// A notebook of many HTML outputs, in a window that is never shown.
+@MainActor
+final class HTMLPagesTests: XCTestCase {
+    private var folder: URL!
+    private var window: NSWindow!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("pytoplasm-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        window?.contentView = nil
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// 40 code cells, each with a page taller or shorter than the room it takes before it is made.
+    private func open() async throws -> Notebook {
+        let cells: [[String: Any]] = (0..<40).map { index in
+            ["cell_type": "code", "id": "c\(index)", "metadata": [:], "execution_count": index + 1, "source": ["x = \(index)  # mark_\(index)_"],
+             "outputs": [["output_type": "display_data", "metadata": [:],
+                          "data": ["text/html": "<div style=\"height: \(index % 2 == 0 ? 260 : 120)px\">Output \(index)</div>"]]]]
+        }
+        let url = folder.appendingPathComponent("Pages.ipynb")
+        let json: [String: Any] = ["cells": cells, "metadata": [:], "nbformat": 4, "nbformat_minor": 4]
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let notebook = try Notebook(url: url, root: folder, server: nil)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let defaults = UserDefaults(suiteName: folder.lastPathComponent)!
+        window.contentView = NSHostingView(rootView: NotebookView(notebook: notebook, zoom: Zoom(defaults: defaults)).defaultAppStorage(defaults))
+        try await settle()
+        return notebook
+    }
+
+    private func settle(_ seconds: Double = 1.5) async throws {
+        let end = ContinuousClock.now + .seconds(seconds)
+        while ContinuousClock.now < end {
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func find<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { find(type, in: $0) }
+    }
+
+    private var pages: [WKWebView] { find(WKWebView.self, in: window.contentView!) }
+
+    /// The numbers of the outputs that have their pages.
+    private func shown() async throws -> Set<Int> {
+        var numbers = Set<Int>()
+        for page in pages {
+            let text = try await page.evaluateJavaScript("document.body.innerText") as? String ?? ""
+            if let number = Int(text.replacing("Output ", with: "")) { numbers.insert(number) }
+        }
+        return numbers
+    }
+
+    private var scroll: NSScrollView { get throws { try XCTUnwrap(pages.first?.enclosingScrollView) } }
+
+    /// The part of the page that is on screen, in the window.
+    private func visible() throws -> NSRect {
+        let scroll = try scroll
+        return scroll.convert(scroll.bounds, to: nil)
+    }
+
+    func testOnlyPagesNearTheScreenAreMade() async throws {
+        _ = try await open()
+        // About 3 pages fit the window: those and the next two screens, not all 40.
+        let first = try await shown()
+        XCTAssertTrue(first.contains(0), "\(first.sorted())")
+        XCTAssertLessThanOrEqual(first.count, 15, "\(first.sorted())")
+        XCTAssertFalse(first.contains(39), "\(first.sorted())")
+
+        // Scrolled there, the outputs near it get theirs, and those made before are kept.
+        let clip = try scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 25 * 250))
+        try scroll.reflectScrolledClipView(clip)
+        try await settle()
+        let later = try await shown()
+        XCTAssertTrue(later.contains(25), "\(later.sorted())")
+        XCTAssertTrue(later.isSuperset(of: first), "\(later.sorted())")
+        XCTAssertLessThan(later.count, 40, "\(later.sorted())")
+    }
+
+    /// Text found far down, past many pages, and then back up, comes into view where it did when all pages were made
+    /// at once, and stays there as the pages near it are made.
+    func testFoundTextPastManyPagesLandsAndStays() async throws {
+        let notebook = try await open()
+        notebook.finder.open()
+        // Down, then up: each in the middle of the window, as with every page made at open.
+        for number in [35, 12] {
+            notebook.finder.query = "mark_\(number)_"
+            try await settle(0.3)
+            let editor = try XCTUnwrap(find(CellTextView.self, in: window.contentView!).first { $0.string.contains("mark_\(number)_") })
+            let found = editor.convert(editor.bounds, to: nil)
+            try await settle()
+            let after = editor.convert(editor.bounds, to: nil)
+            let screen = try visible()
+            XCTAssertEqual(after.minY, found.minY, accuracy: 2, "cell \(number) moved after it was found")
+            XCTAssertTrue(screen.contains(after), "cell \(number): \(after) not in \(screen)")
+            XCTAssertEqual(after.midY, screen.midY, accuracy: 6, "cell \(number): \(after) in \(screen)")
+        }
     }
 }

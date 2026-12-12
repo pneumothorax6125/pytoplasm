@@ -534,6 +534,7 @@ final class CellTextView: NSTextView {
         // A copy: the system shares its menu between text views.
         guard let menu = super.menu(for: event)?.copy() as? NSMenu else { return nil }
         let item = NSMenuItem(title: "Ask Tutor…", action: #selector(askTutor), keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: nil)
         item.target = self
         menu.insertItem(item, at: 0)
         var at = 1

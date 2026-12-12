@@ -117,7 +117,14 @@ struct NotebookView: View {
             }
             ToolbarSpacer(.fixed)
             ToolbarItem {
-                Button("Tutor", systemImage: "questionmark.message") { showsTutor.toggle() }
+                Button { showsTutor.toggle() } label: {
+                    Label {
+                        Text("Tutor")
+                    } icon: {
+                        // Twice as wide as high: in a square as the other symbols, so that its glass is a circle and not a capsule.
+                        Image(systemName: "eyeglasses").resizable().scaledToFit().frame(width: 20, height: 20)
+                    }
+                }
                     .help(showsTutor ? "Hide the tutor" : "Show the tutor")
             }
         }
@@ -575,7 +582,7 @@ private struct CellView: View {
         .animation(.easeOut(duration: 0.12), value: selected)
         .contextMenu {
             let several = cell.isMarked && notebook.marked.count > 1
-            Button("Ask Tutor…") {
+            Button("Ask Tutor…", systemImage: "eyeglasses") {
                 notebook.selection = cell.id
                 TutorAsk.openCell(notebook, cell)
             }

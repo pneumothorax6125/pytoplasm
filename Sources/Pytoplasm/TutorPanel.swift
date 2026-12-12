@@ -153,7 +153,7 @@ struct TutorPanel: View {
 
     private var header: some View {
         HStack(spacing: 2) {
-            Text("Tutor").fontWeight(.semibold)
+            Label("Tutor", systemImage: "eyeglasses").fontWeight(.semibold)
             Spacer(minLength: 8)
             if !tutor.exchanges.isEmpty {
                 PanelButton("New Conversation", "square.and.pencil") { tutor.restart() }
@@ -164,7 +164,7 @@ struct TutorPanel: View {
 
     private var empty: some View {
         VStack(spacing: 10) {
-            Image(systemName: "questionmark.message").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
+            Image(systemName: "eyeglasses").font(.system(size: 26, weight: .light)).foregroundStyle(Theme.accent)
             Text("Ask the tutor").fontWeight(.semibold)
             Text("About the notebook, or about the cell you are in. Select code or output to ask about just that part.")
                 .font(.system(size: 14)).foregroundStyle(.secondary)
@@ -183,10 +183,10 @@ struct TutorPanel: View {
                         let last = exchange.id == tutor.exchanges.last?.id
                         ExchangeView(exchange: exchange, waiting: last && tutor.isBusy, activity: last ? tutor.activity : nil,
                                      retry: last && !tutor.isBusy ? { retry(tutor) } : nil,
-                                     undo: exchange.canUndo && !tutor.isBusy ? { tutor.undo(exchange.id, in: notebook) } : nil,
+                                     undo: exchange.canUndo ? { tutor.undo(exchange.id, in: notebook) } : nil,
                                      show: { AppState.shared.show($0) },
-                                     // Not while it may still be writing into it.
-                                     remove: tutor.isBusy ? nil : { AppState.shared.remove($0) },
+                                     remove: { AppState.shared.remove($0) },
+                                     busy: tutor.isBusy,
                                      settled: !last)
                             // Room below a short answer, so that the question can be at the top. Less than all, for the space above it.
                             .frame(minHeight: last && exchange.id == pinned ? max(0, viewport - 16) : nil, alignment: .top)

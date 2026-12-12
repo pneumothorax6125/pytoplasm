@@ -38,6 +38,14 @@ final class TutorStreamTests: XCTestCase {
             ClaudeCode.text(.dict(["type": .string("result"), "subtype": .string("error_during_execution"), "is_error": .bool(true), "errors": .array([.string(error)])]))
         }
         static let begins = [#"{"type":"system","subtype":"init","session_id":"s"}"#, block("thinking"), block("text")]
+        /// Claude writing a new cell at the top of the notebook.
+        static func write(_ source: String) -> String {
+            let call: JSON = .dict(["jsonrpc": .string("2.0"), "method": .string("tools/call"), "id": .int(7), "params": .dict([
+                "name": .string("write_cell"),
+                "arguments": .dict(["kind": .string("code"), "source": .string(source), "after": .int(0)])])])
+            return ClaudeCode.text(.dict(["type": .string("control_request"), "request_id": .string("c"), "request": .dict([
+                "subtype": .string("mcp_message"), "server_name": .string("pytoplasm"), "message": call])]))
+        }
     }
 
     private var folder: URL!
@@ -246,6 +254,55 @@ final class TutorStreamTests: XCTestCase {
             try await settle(window, 100)
             if let box = all(window.contentView!, TutorTextBox.self).last { worst = max(worst, fromTop(box, window)) }
             if worst > 80 { misses.append("after \(before), answering \(after), pause \(pause): \(worst) from the top") }
+            window.contentView = nil
+        }
+        XCTAssertEqual(misses, [])
+    }
+
+    /// Earlier answers that wrote into the notebook have Undo, which can't be used while the tutor answers. Hidden then,
+    /// it came back when the answer ended and pushed the question down by its height for each of them.
+    /// Asked at the bottom or scrolled up, after a short answer or a long one, and with no writes for comparison.
+    func testQuestionStaysAtTheTopWhenEarlierAnswersGetUndoBack() async throws {
+        var misses: [String] = []
+        for (wrote, scrolled, length) in [(true, false, 2), (true, true, 2), (true, false, 20), (true, true, 20), (false, true, 20), (false, false, 20)] {
+            let claude = Stream()
+            let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: TutorPanel(notebook: notebook).frame(width: 380, height: 520))
+            try await settle(window)
+            for n in 0..<3 {
+                try await ask("Write exercise \(n)", window)
+                try await settle(window, 3)
+                if wrote {
+                    claude.say(Stream.begins[0])
+                    claude.say(Stream.block("tool_use"))
+                    claude.say(Stream.write("# Exercise \(n)"))
+                    try await settle(window, 3)
+                }
+                try await stream(Self.answer(n == 1 ? 6 : 1, "for loop"), to: claude, window) {}
+                try await settle(window, 60)
+            }
+            if wrote { XCTAssertEqual(notebook.tutor.exchanges.map(\.canUndo), [true, true, true], "the earlier answers did not write") }
+            if scrolled, let up = all(window.contentView!, TutorTextBox.self).last?.enclosingScrollView {
+                for _ in 0..<10 {
+                    let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 300, wheel2: 0, wheel3: 0))
+                    up.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+                    try await settle(window, 3)
+                }
+                try await settle(window, 20)
+            }
+            try await ask("Why does the loop stop early?", window)
+            try await settle(window, 40)
+            var low: CGFloat = .infinity, high: CGFloat = -.infinity
+            func measure() {
+                if let box = all(window.contentView!, TutorTextBox.self).last { let y = fromTop(box, window); low = min(low, y); high = max(high, y) }
+            }
+            measure()
+            try await stream(Self.answer(length, "while loop"), to: claude, window) { measure() }
+            for _ in 0..<10 { try await settle(window, 10); measure() }
+            XCTAssertFalse(notebook.tutor.isBusy)
+            if low < 30 || high > 60 { misses.append("wrote \(wrote), scrolled \(scrolled), \(length) paragraphs: from \(low) to \(high) below the top") }
             window.contentView = nil
         }
         XCTAssertEqual(misses, [])

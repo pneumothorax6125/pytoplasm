@@ -43,6 +43,9 @@ struct ExchangeView: View {
     /// Opens a notebook or shows a folder that the tutor made.
     var show: (Tutor.Made) -> Void = { _ in }
     var remove: ((Tutor.Made) -> Void)?
+    /// The tutor is answering, and may still be writing into what Undo and Move to Trash act on. They stay, only disabled:
+    /// gone, the answers above a new question would be shorter while it is answered and push it down when they came back.
+    var busy = false
     /// Not the last any more: shown whole at once, so that it does not grow above a new question and push it down.
     var settled = false
     @Environment(\.zoom) private var zoom
@@ -76,7 +79,7 @@ struct ExchangeView: View {
             if exchange.wrote {
                 Note("Written into the notebook.", "checkmark.circle.fill", tint: Theme.accent) {
                     if let undo {
-                        NoteButton("Undo", "arrow.uturn.backward", action: undo).help("Put the cells back as they were")
+                        NoteButton("Undo", "arrow.uturn.backward", action: undo).help("Put the cells back as they were").disabled(busy)
                     }
                 }
             }
@@ -86,7 +89,7 @@ struct ExchangeView: View {
                         NoteButton(item.kind == .folder ? "Show" : "Open", "arrow.up.forward") { show(item) }
                         // Not what was theirs before.
                         if item.kind != .changed, let remove {
-                            NoteButton("Move to Trash", "trash") { remove(item) }.help("Asks first. It can be put back from the Trash.")
+                            NoteButton("Move to Trash", "trash") { remove(item) }.help("Asks first. It can be put back from the Trash.").disabled(busy)
                         }
                     }
                 }

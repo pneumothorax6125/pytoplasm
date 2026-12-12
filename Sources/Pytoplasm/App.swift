@@ -189,7 +189,7 @@ struct NotebookCommands: Commands {
         CommandGroup(before: .sidebar) {
             Toggle("Page View", isOn: $pageView)
                 .keyboardShortcut("p", modifiers: [.command, .option])
-            Toggle("Tutor", isOn: $showsTutor)
+            Toggle("Tutor", systemImage: "eyeglasses", isOn: $showsTutor)
                 .keyboardShortcut("t", modifiers: [.command, .option])
             Toggle("All Files in Sidebar", isOn: Binding(get: { state.showsAllFiles }, set: { state.showsAllFiles = $0 }))
             Divider()
@@ -246,9 +246,9 @@ struct NotebookCommands: Commands {
                 Divider()
                 Button("Delete Cells") { notebook?.deleteSelected() }
                 Divider()
-                Button("Ask Tutor…") { if let notebook { TutorAsk.open(notebook) } }
+                Button("Ask Tutor…", systemImage: "eyeglasses") { if let notebook { TutorAsk.open(notebook) } }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("Clear Tutor History…") { if let notebook { notebook.asksToClearTutor = true } }
+                Button("Clear Tutor History…", systemImage: "eyeglasses") { if let notebook { notebook.asksToClearTutor = true } }
                     .disabled(notebook?.hasTutorHistory != true)
                 Divider()
                 Button("Clear Output") { notebook?.clearOutputs(all: false) }

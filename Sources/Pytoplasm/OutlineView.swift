@@ -22,7 +22,7 @@ struct OutlineView: View {
                 let top = items.map(\.level).min() ?? 1
                 // A list, so that the arrow keys move through it and Return goes, as in the Variables.
                 List(items, selection: $chosen) { item in
-                    OutlineRow(item: item, indent: item.level - top)
+                    OutlineRow(item: item, indent: item.level - top, selected: chosen == item.id)
                         // A click goes at once: this is a list to jump from, not one to pick in.
                         .simultaneousGesture(TapGesture().onEnded { go(item.id) })
                         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
@@ -50,6 +50,8 @@ struct OutlineView: View {
 private struct OutlineRow: View {
     let item: Notebook.OutlineItem
     let indent: Int
+    let selected: Bool
+    @State private var hovering = false
 
     var body: some View {
         Text(item.title.isEmpty ? "Untitled" : item.title)
@@ -58,8 +60,11 @@ private struct OutlineRow: View {
             .lineLimit(1).truncationMode(.tail)
             .padding(.leading, CGFloat(indent) * 14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 2)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .modifier(RowBed(selected: selected, hovering: hovering))
             .contentShape(.rect)
+            .onHover { hovering = $0 }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isHeader)
             .accessibilityLabel("\(item.title), heading level \(item.level)")

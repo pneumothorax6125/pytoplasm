@@ -126,6 +126,22 @@ final class FocusReportingField: NSTextField {
     }
 }
 
+/// The same, for a password.
+final class FocusReportingSecureField: NSSecureTextField {
+    var focusChanged: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { focusChanged?(true) }
+        return took
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        focusChanged?(false)
+    }
+}
+
 /// An AppKit field, so that taking the keyboard is certain and Shift-Return is seen.
 private struct FindField: NSViewRepresentable {
     let label: String

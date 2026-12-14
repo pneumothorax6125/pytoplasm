@@ -127,7 +127,8 @@ struct NotebookView: View {
                         Text("Tutor")
                     } icon: {
                         // Twice as wide as high: in a square as the other symbols, so that its glass is a circle and not a capsule.
-                        Image(systemName: "eyeglasses").resizable().scaledToFit().frame(width: 20, height: 20)
+                        // Drawn at a font size, not resized, so its lines keep the weight of the other symbols.
+                        Image(systemName: "eyeglasses").font(.system(size: 13, weight: .medium)).frame(width: 20, height: 20)
                     }
                 }
                     .help(showsTutor ? "Hide the tutor" : "Show the tutor")
@@ -930,7 +931,20 @@ private struct AnswerField: NSViewRepresentable {
     let submit: (String) -> Void
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = request.password ? NSSecureTextField() : NSTextField()
+        // Fields that say when they take the keyboard: controlTextDidBeginEditing comes only with the first key typed.
+        let report: (Bool) -> Void = { [weak coordinator = context.coordinator] has in
+            DispatchQueue.main.async { coordinator?.parent.focused = has }
+        }
+        let field: NSTextField
+        if request.password {
+            let secure = FocusReportingSecureField()
+            secure.focusChanged = report
+            field = secure
+        } else {
+            let plain = FocusReportingField()
+            plain.focusChanged = report
+            field = plain
+        }
         field.isBezeled = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -957,9 +971,6 @@ private struct AnswerField: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: AnswerField
         init(_ parent: AnswerField) { self.parent = parent }
-
-        func controlTextDidBeginEditing(_ notification: Notification) { parent.focused = true }
-        func controlTextDidEndEditing(_ notification: Notification) { parent.focused = false }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }

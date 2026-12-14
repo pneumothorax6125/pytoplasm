@@ -40,11 +40,7 @@ struct DebugPanel: View {
                 HStack(alignment: .top, spacing: 12) {
                     // A list the arrow keys move through. Choosing a frame shows its variables.
                     List(stop.frames, selection: Binding(get: { debugger.frame?.id }, set: { choose($0, in: stop) })) { frame in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(frame.name).font(.callout.monospaced())
-                            Text(place(frame)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                        }
-                        .accessibilityElement(children: .combine)
+                        FrameRow(name: frame.name, place: place(frame), selected: debugger.frame?.id == frame.id)
                     }
                     .frame(width: 200)
                     .modifier(Well())
@@ -59,6 +55,26 @@ struct DebugPanel: View {
         .padding(12)
         .glassEffect(.regular, in: Theme.floatingShape)
         .frame(maxWidth: 720)
+    }
+
+    /// A frame of the call stack, with the app's selection rather than AppKit's.
+    private struct FrameRow: View {
+        let name: String
+        let place: String
+        let selected: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.callout.monospaced())
+                Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .modifier(RowBed(selected: selected, hovering: hovering))
+            .onHover { hovering = $0 }
+            .accessibilityElement(children: .combine)
+        }
     }
 
     /// Lists are content, so they sit in a painted well cut into the glass, not on the glass itself.

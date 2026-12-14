@@ -186,6 +186,45 @@ enum Theme {
     }
 }
 
+/// A list row's bed: the app's accent when selected, as a selected cell is, and a faint one under the pointer.
+/// The List keeps its keys and VoiceOver's rows; AppKit's own grey or system-blue highlight is turned off.
+struct RowBed: ViewModifier {
+    let selected: Bool
+    let hovering: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let strength = Theme.Strength(contrast)
+        content
+            .background(selected ? Theme.accent.opacity(strength.selectedFill + (hovering ? strength.hoverFill : 0))
+                                 : Color.primary.opacity(hovering ? 0.06 : 0),
+                        in: .rect(cornerRadius: Theme.Radius.chip))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.Radius.chip)
+                    .strokeBorder(Theme.accent.opacity(selected ? strength.selectedBorder : 0))
+                    .allowsHitTesting(false)
+            }
+            .background { NoTableHighlight() }
+    }
+
+    /// Finds the table the row is in and turns its own highlight off.
+    private struct NoTableHighlight: NSViewRepresentable {
+        func makeNSView(context: Context) -> Probe { Probe() }
+        func updateNSView(_ view: Probe, context: Context) {}
+
+        final class Probe: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                var view = superview
+                while let next = view, !(next is NSTableView) { view = next.superview }
+                (view as? NSTableView)?.selectionHighlightStyle = .none
+            }
+        }
+    }
+}
+
 /// A text box as a well cut into its surface, not AppKit's grey bezel: one fill, one corner,
 /// and the accent's rim for the keyboard, as the focus ring is gone.
 struct FieldWell: ViewModifier {

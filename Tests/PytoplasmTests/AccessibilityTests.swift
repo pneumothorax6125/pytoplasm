@@ -159,6 +159,38 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertTrue(lists.contains { $0.all.contains { $0.label == "x, int" } }, "\(elements.map { "\($0.role ?? "") \($0.label)" })")
     }
 
+    /// The lists keep AppKit's keys but not its grey or system-blue selection: the rows draw the app's accent.
+    func testListsDrawTheAppsSelection() async throws {
+        func tables() -> [NSTableView] {
+            func find(_ view: NSView) -> [NSTableView] { ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap(find) }
+            return find(window.contentView!)
+        }
+        let notebook = try makeNotebook()
+        let variables = [Variable(name: "x", type: "int", size: "", value: "1"), Variable(name: "y", type: "str", size: "", value: "'a'")]
+        try await host(VariablesView(notebook: notebook, load: { variables }))
+        try await settle()
+        XCTAssertFalse(tables().isEmpty)
+        XCTAssertTrue(tables().allSatisfy { $0.selectionHighlightStyle == .none }, "Variables")
+
+        notebook.setSource("# Intro", of: notebook.cells[0])
+        notebook.setHeading(1, of: notebook.cells[0])
+        try await host(OutlineView(notebook: notebook) {})
+        try await settle()
+        XCTAssertFalse(tables().isEmpty)
+        XCTAssertTrue(tables().allSatisfy { $0.selectionHighlightStyle == .none }, "Outline")
+
+        // The debugger's call stack, which always has a frame selected.
+        let frames = [Debugger.Frame(id: 1, name: "area", line: 2, cell: nil, file: "/a/shapes.py"),
+                      Debugger.Frame(id: 2, name: "<module>", line: 9, cell: nil, file: "/a/main.py")]
+        notebook.debugger.stopped = Debugger.Stop(thread: 1, frames: frames)
+        notebook.debugger.frame = frames[0]
+        try await host(DebugPanel(notebook: notebook))
+        try await settle()
+        let stack = tables().filter { $0.selectedRow >= 0 }
+        XCTAssertFalse(stack.isEmpty)
+        XCTAssertTrue(stack.allSatisfy { $0.selectionHighlightStyle == .none }, "Call stack")
+    }
+
     /// The filter is a search field to VoiceOver, not a plain text field.
     func testVariablesFilterIsASearchField() async throws {
         let notebook = try makeNotebook()

@@ -129,7 +129,7 @@ struct VariablesView: View {
             } else {
                 // A list, so that the arrow keys move through it and Return shows the whole value.
                 List(rows, selection: $chosen) { row in
-                    VariableRow(variable: row, nameWidth: nameWidth, zoom: zoom) { opened = row }
+                    VariableRow(variable: row, nameWidth: nameWidth, zoom: zoom, selected: chosen == row.id) { opened = row }
                         .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
                         .listRowSeparator(.hidden)
                 }
@@ -176,6 +176,7 @@ private struct VariableRow: View {
     let variable: Variable
     let nameWidth: CGFloat
     let zoom: CGFloat
+    let selected: Bool
     /// Shows the whole value.
     let open: () -> Void
     @State private var hovering = false
@@ -203,7 +204,7 @@ private struct VariableRow: View {
         }
         .padding(.horizontal, 8)
         .frame(height: 30)
-        .background(Color.primary.opacity(hovering ? 0.06 : 0), in: .rect(cornerRadius: 7))
+        .modifier(RowBed(selected: selected, hovering: hovering))
         .contentShape(.rect)
         .onHover { hovering = $0 }
         // A click selects the row, as in any list. Double-click or Return shows the whole value.

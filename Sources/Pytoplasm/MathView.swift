@@ -28,6 +28,10 @@ enum MathRenderer {
         if let known = cache.object(forKey: key) { return known.drawn }
         var math = MathImage(latex: MathText.forDrawing(latex), fontSize: size, textColor: .black, labelMode: display ? .display : .text,
                              textAlignment: .left)
+        // Its box is the type's, not the ink's: italics lean out of it and some glyphs reach below it, so they were cut.
+        // Equal at top and bottom, so the descent below works out as before.
+        let (across, up) = ((size * 0.1).rounded(.up), (size * 0.15).rounded(.up))
+        math.contentInsets = MTEdgeInsets(top: up, left: across, bottom: up, right: across)
         let (error, image, info) = math.asImage()
         var drawn: Drawn?
         if error == nil, let image, let info, image.size.width > 0, image.size.height > 0 {

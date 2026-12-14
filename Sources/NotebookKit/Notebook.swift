@@ -75,6 +75,24 @@ public final class Cell: Identifiable {
     public var attachments: JSON? { raw["attachments"] }
     @ObservationIgnored private var clearOnNext = false
 
+    /// The topic of a practice notebook's check cell, whose runs the app notes quietly in the practice record.
+    /// Kept in the cell's metadata, where the tutor puts it when it writes the cell.
+    public var practiceTopic: String? {
+        raw["metadata"]?[Self.appKey]?["check"]?.string.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    }
+    static let appKey = "pytoplasm"
+
+    func setPracticeTopic(_ topic: String) {
+        var metadata = raw["metadata"] ?? .dict([:])
+        var own = metadata[Self.appKey] ?? .dict([:])
+        own["check"] = .string(topic.trimmingCharacters(in: .whitespacesAndNewlines))
+        metadata[Self.appKey] = own
+        raw["metadata"] = metadata
+    }
+
+    /// The cell's id in the file, from nbformat 4.5 on.
+    var fileID: String? { raw["id"]?.string }
+
     init(_ raw: JSON) throws {
         guard let kind = Kind(rawValue: raw["cell_type"]?.string ?? ""), let source = raw["source"]?.text else {
             throw KitError("The notebook has a cell this app does not understand.")
@@ -941,6 +959,23 @@ public final class Notebook: Identifiable {
         if cell.kind == .markdown, editing != cell.id { cell.rendered = true }
     }
 
+    /// Marks a cell the tutor wrote as the check of a practice exercise.
+    func markCheck(_ cell: Cell, topic: String?) {
+        guard let topic, !topic.allSatisfy(\.isWhitespace), cell.kind == .code else { return }
+        cell.setPracticeTopic(topic)
+        touch()
+    }
+
+    /// Notes how a check cell's run went, quietly: only the latest run of each check is kept.
+    private func notePractice(_ cell: Cell) {
+        guard let topic = cell.practiceTopic, let outcome = PracticeRecord.outcome(cell.outputs) else { return }
+        let base = root.standardizedFileURL.path + "/", path = url.standardizedFileURL.path
+        let notebook = path.hasPrefix(base) ? String(path.dropFirst(base.count)) : url.lastPathComponent
+        let place = cell.fileID ?? "check \(cells.filter { $0.practiceTopic != nil }.firstIndex { $0 === cell } ?? 0)"
+        let entry = PracticeRecord.Entry(notebook: notebook, topic: topic, solved: outcome.solved, of: outcome.of, date: Date())
+        try? PracticeRecord.note(entry, as: "\(notebook)#\(place)", in: root)
+    }
+
     /// Unlike `insert`, leaves the selection where it is.
     func add(_ kind: Cell.Kind, at index: Int, source: String) -> Cell {
         let cell = Cell.new(kind, source: source, withID: hasCellIDs)
@@ -1280,6 +1315,7 @@ public final class Notebook: Identifiable {
                 self?.touchOutput()
             }
             cell.ended()
+            if outcome == .ok || outcome == .error { notePractice(cell) }
             if SQL.uses(cell.source) { sqlTables = await kernel.sqlTables() }
             cell.run = .none
             cell.input = nil

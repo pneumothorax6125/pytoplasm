@@ -50,7 +50,7 @@ public struct ClaudeCode: Sendable {
     }
 
     /// The app's own tools, which need no permission.
-    static let tools = ["write_cell", "new_notebook", "new_folder", "read_notebook"]
+    static let tools = ["write_cell", "new_notebook", "new_folder", "read_notebook", "practice_record"]
 
     /// Edit rules for a file, or for what is `inside` a folder, which cover every tool that changes files.
     private static func rules(_ url: URL, inside: String = "") -> [String] {

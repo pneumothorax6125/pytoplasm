@@ -363,4 +363,26 @@ final class KernelFeatureTests: XCTestCase {
         // None of it went to the cell.
         XCTAssertEqual(c[5].items.count, 1)
     }
+
+    // MARK: Practice record
+
+    func testCheckCellRunsAreNotedQuietlyAndTheLatestWins() async throws {
+        let notebook = try notebook(["answer = None", "assert answer == 4\nprint('Nice!')", "print('not a check')"])
+        let c = notebook.cells
+        notebook.markCheck(c[1], topic: "arithmetic")
+        try await run(notebook, [c[0], c[1], c[2]])
+        XCTAssertEqual(PracticeRecord.load(in: root).topics(now: Date()).map(\.state), [.open])
+
+        notebook.setSource("answer = 4", of: c[0])
+        try await run(notebook, [c[0], c[1], c[2]])
+        let record = PracticeRecord.load(in: root)
+        XCTAssertEqual(record.entries.count, 1, "only the check cell, once")
+        XCTAssertEqual(record.entries.values.first?.notebook, "k.ipynb")
+        XCTAssertEqual(record.topics(now: Date()).map(\.state), [.fresh])
+
+        // The tag is kept in the file.
+        XCTAssertTrue(notebook.save())
+        let reopened = try Notebook(url: notebook.url, root: root, server: server)
+        XCTAssertEqual(reopened.cells.map(\.practiceTopic), [nil, "arithmetic", nil])
+    }
 }

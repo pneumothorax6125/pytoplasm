@@ -14,7 +14,7 @@ The student solves it on paper, often printed, then types the results in and che
 3. The problems, from easy to hard, each in a Markdown cell of its own that starts with its number in bold: **Problem 1.**
 4. A Markdown cell with the heading `## Check your answers` and one sentence: fill in the answers below, then run both cells.
 5. A code cell that holds only the answers to fill in.
-6. A last code cell that defines `check()` and calls it.
+6. A last code cell that defines `check()` and calls it. Write it with write_cell's `check`, giving the set's topic in a few plain words.
 
 Make eight problems unless the student asks for another number.
 
@@ -59,7 +59,7 @@ answers = {
 
 ## The check cell
 
-It defines `check()` and ends by calling it. For each problem it prints whether the answer is correct, wrong or not yet given, and then the score, such as `5 of 8 correct`. It does not print the right answer.
+It defines `check()` and ends by calling it. For each problem it prints whether the answer is correct, wrong or not yet given, and then the score in exactly this form, `5 of 8 correct`, which the app reads. It does not print the right answer.
 
 - The right results are not written out as numbers. Have Python work each one out from the numbers of the problem, so the result is exact and reading the cell does not give it away at a glance. Only a letter choice is written as it is.
 - Standard library only: `math`, `fractions`, `statistics`. No numpy.

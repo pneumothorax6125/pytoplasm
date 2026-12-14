@@ -1047,7 +1047,7 @@ final class ClaudeTests: XCTestCase {
         XCTAssertTrue(launch.contains("--no-session-persistence"))
         XCTAssertNil(value("--tools", in: launch))
         let names = fake.controls[1]["response"]?["response"]?["mcp_response"]?["result"]?["tools"]?.array?.compactMap { $0["name"]?.string }
-        XCTAssertEqual(names, ["write_cell", "new_notebook", "new_folder", "read_notebook"])
+        XCTAssertEqual(names, ["write_cell", "practice_record", "new_notebook", "new_folder", "read_notebook"])
         let settings = try JSON.parse(Data(XCTUnwrap(value("--settings", in: launch)).utf8))
         XCTAssertEqual(settings["permissions"]?["deny"]?.array?.first?.string?.hasSuffix("/**/*.ipynb)"), true)
         // In the notebooks folder itself, the path is the name alone.

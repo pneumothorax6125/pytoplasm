@@ -118,6 +118,7 @@ public final class Tutor {
                 "kind":.dict(["type": .string("string"), "enum": .array([.string("code"), .string("markdown")])]),
                 "source": .dict(["type": .string("string")]),
                 "notebook": .dict(["type": .string("string"), "description": .string("Another notebook than the open one, as its path inside the notebooks folder without .ipynb, such as \"ML math/Warm-up\". Then give cell or after.")]),
+                "check": .dict(["type": .string("string"), "description": .string("Only for a code cell that checks the student's work on practice, such as one with the asserts of an exercise or a check() call: the topic it practices, in a few plain words, such as \"list comprehensions\" or \"SQL joins\". The app quietly notes whether it passes when the student runs it.")]),
             ]),
         ]),
     ])
@@ -277,7 +278,10 @@ public final class Tutor {
 
     Help them understand rather than only handing over a fix: say what the code does, where the misunderstanding or bug is and why, \
     then show the smallest change or example that makes it clear. For practice exercises, give a hint first and the whole solution \
-    only if they ask for it. Keep answers short and plain. Always write in English, whatever language the question or the notebook is in.
+    only if they ask for it. When you write practice, give each cell that checks their work write_cell's `check`, with its \
+    topic. The app keeps a quiet record of how their practice went: look at it with mcp__pytoplasm__practice_record only when \
+    they ask what to review or practice next, or how they are doing, and otherwise leave it alone. Never bring up their past \
+    results, mistakes or struggles on your own, and stay with what they ask now. Keep answers short and plain. Always write in English, whatever language the question or the notebook is in.
 
     Cells that start with %%sql are SQL, run by JupySQL. Unless such a cell names another database on its first line, they share a \
     SQLite database in memory that the app connects to by itself, so the student needs no %load_ext or connection line; the tables in \
@@ -471,6 +475,7 @@ public final class Tutor {
                 place = index + 1
             }
             let cell = notebook.add(kind, at: place, source: source)
+            notebook.markCheck(cell, topic: input["check"]?.string)
             seen.insert(Seen(id: cell.id, source: source, whole: true), at: after)
             wrote(cell, nil)
             return ("Added as cell \(after + 1). The student sees it. The numbers of the cells below went up by one. If more cells belong to this, go on below cell \(after + 1). Do not repeat it in the chat.", false)
@@ -498,6 +503,7 @@ public final class Tutor {
         let before = (cell.kind, cell.source)
         if cell.kind != kind { notebook.setKind(kind, of: cell) }
         notebook.replaceSource(source, of: cell)
+        notebook.markCheck(cell, topic: input["check"]?.string)
         if let index = seen.firstIndex(where: { $0.id == cell.id }) { seen[index] = Seen(id: cell.id, source: source, whole: true) }
         wrote(cell, before)
         let place = seen.firstIndex { $0.id == cell.id }.map { "cell \($0 + 1)" } ?? "the cell"
@@ -578,7 +584,8 @@ public final class Tutor {
             return write(input, in: notebook)
         }
         let claude = try (client ?? notebook.claude).session(arguments, in: notebook.root,
-                                                             tools: [tool] + shelf(in: notebook.root).tools)
+                                                             tools: [tool, PracticeRecord.claudeTool(root: notebook.root)]
+                                                                + shelf(in: notebook.root).tools)
         conversations[index].session = session
         live = (claude, conversations[index].id)
         return claude

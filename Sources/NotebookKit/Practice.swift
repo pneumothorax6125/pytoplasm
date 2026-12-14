@@ -20,6 +20,12 @@ public struct Practice: Sendable {
     nothing else, and ask nothing back, as nobody is there to answer: where the request leaves something open, choose. When the \
     notebook is whole, say in one sentence what is in it.
 
+    Give every cell that checks the student's work write_cell's `check`, with the topic it practices. When the request names \
+    what to practice, make exactly that, and do not look at the practice record. Only when it leaves the topic to you, or asks \
+    for review, look with mcp__pytoplasm__practice_record and choose from it, gently: a mix of what is still open and what could \
+    use a refresher, pitched so the student can succeed, never a sheet of only their hardest topics. Never write about past \
+    results in the notebook.
+
     Write simple Markdown without HTML, which the app cannot show in Markdown. For math, use $…$ in a line and $$…$$ on lines of \
     their own. Start every SQL cell with %%sql. Always write in English, whatever language the request is in.
     """
@@ -50,7 +56,7 @@ public struct Practice: Sendable {
         let arguments = ClaudeCode.conversation(id: UUID().uuidString.lowercased(), resuming: false,
                                                 system: system + Briefs.profileForTheTutor(in: root), root: root,
                                                 profile: root.appendingPathComponent(Briefs.profileName), kept: false)
-        let session = try client.session(arguments, in: root, tools: [tool] + shelf.tools)
+        let session = try client.session(arguments, in: root, tools: [tool, PracticeRecord.claudeTool(root: root)] + shelf.tools)
         defer { session.close() }
         do {
             let answer = try await session.ask([question(request, in: folder, root: root)])

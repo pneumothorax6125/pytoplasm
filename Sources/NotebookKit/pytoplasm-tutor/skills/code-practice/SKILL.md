@@ -12,7 +12,7 @@ description: Use when the student asks for Python programming practice - exercis
 3. Exercises from easy to hard. Each one has:
    - a Markdown cell with a clear task;
    - a code cell with starter code in which the student's part is missing;
-   - a code cell with `assert` statements that check the student's work and print a short message when it passes. The checks must fail until the exercise is solved.
+   - a code cell with `assert` statements that check the student's work and print a short message when it passes. The checks must fail until the exercise is solved. Write it with write_cell's `check`, giving the exercise's topic in a few plain words.
 4. Last, the solutions under a Markdown cell with the heading `## Solutions` alone, in Markdown cells with fenced code marked `python`, so that running the notebook does not solve it. Printing starts a new page there.
 
 Make six exercises unless the student asks for another number.

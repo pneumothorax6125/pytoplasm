@@ -198,7 +198,7 @@ final class Shelf {
                 }
                 if let after {
                     guard after >= 0, after <= cells.count else { return ("There is no cell \(after) in \(shown). The last is cell \(cells.count).", true) }
-                    _ = notebook.add(kind, at: after, source: source)
+                    notebook.markCheck(notebook.add(kind, at: after, source: source), topic: input["check"]?.string)
                     cells.insert(Known(source: source, whole: true), at: after)
                     known[relative] = cells
                     onCells(relative, 1)
@@ -218,6 +218,7 @@ final class Shelf {
                 }
                 if cell.kind != kind { notebook.setKind(kind, of: cell) }
                 notebook.replaceSource(source, of: cell)
+                notebook.markCheck(cell, topic: input["check"]?.string)
                 cells[index] = Known(source: source, whole: true)
                 known[relative] = cells
                 onCells(relative, 1)

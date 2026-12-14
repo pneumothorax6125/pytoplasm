@@ -203,7 +203,8 @@ struct NotebookView: View {
                 .background { sheet }
                 .padding(margin)
                 .frame(minWidth: viewport.width)
-                .padding(.bottom, debugHeight)
+                // Room to scroll the last cell up from the bottom edge, where it is easier to work in.
+                .padding(.bottom, debugHeight + (notebook.cells.isEmpty ? 0 : (viewport.height * 0.4).rounded()))
                 .background { PageGuard(fits: pageWidth + margin * 2 <= viewport.width, edge: edge) }
             }
             // Not .hidden, which still shows them with a mouse.

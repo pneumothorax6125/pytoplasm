@@ -30,7 +30,7 @@ were meant to be. There are SQL cells, ipywidgets, find and replace, printing an
 
 ![A matplotlib stacked bar chart of study time per week, rendered below its code](docs/screenshots/plot.png)
 
-![Markdown with LaTeX math deriving the least-squares line, above the NumPy code that computes it](docs/screenshots/math.png)
+![Markdown with LaTeX math deriving the least-squares line, below the code that loads the study data](docs/screenshots/math.png)
 
 ![SQL cells querying a study log, with the result shown as a table](docs/screenshots/sql.png)
 

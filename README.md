@@ -43,7 +43,12 @@ you're struggling with.
 
 ## Getting started
 
-Pytoplasm needs macOS 27 or later. To build it you need Xcode 27.
+Pytoplasm needs macOS 27 or later, on a Mac with Apple silicon.
+
+Download [Pytoplasm.zip](https://github.com/pneumothorax6125/pytoplasm/releases/latest/download/Pytoplasm.zip),
+unzip it and move Pytoplasm to your Applications folder. The app isn't notarized by Apple, so
+macOS blocks it the first time you open it. To allow it, open System Settings, go to Privacy &
+Security, and click Open Anyway next to the message about Pytoplasm. You only do this once.
 
 Pytoplasm runs your code with Jupyter, so it needs a Python environment with Jupyter installed. By
 default it shows the notebooks in `~/notebooks` and looks for Python in `~/notebooks/.venv`. You
@@ -55,7 +60,12 @@ python3 -m venv ~/notebooks/.venv
 ~/notebooks/.venv/bin/pip install jupyter matplotlib numpy pandas jupysql
 ```
 
-Then build the app:
+The tutor is optional. It's based on Claude Code, so to use it you need Claude Code installed
+and your own Claude subscription.
+
+### Building from source
+
+To build the app yourself you need Xcode 27:
 
 ```sh
 scripts/build.sh            # builds build/Pytoplasm.app
@@ -63,8 +73,6 @@ scripts/build.sh --install  # also puts it in /Applications and opens it
 ```
 
 The build is signed ad hoc, which is enough to run it on your own Mac.
-
-The tutor is optional and works through your own Claude Code subscription.
 
 To run the tests, use `swift test`. Many of them run real kernels, so they need the environment
 above, with the libraries listed, at `~/notebooks/.venv`.

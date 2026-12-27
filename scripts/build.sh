@@ -71,6 +71,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+# A release sets its version from its tag.
+if [[ -n "${VERSION:-}" ]]; then
+    plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
+fi
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 plutil -lint "$APP/Contents/Info.plist"

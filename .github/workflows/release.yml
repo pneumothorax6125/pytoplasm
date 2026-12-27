@@ -1,0 +1,34 @@
+# Builds Pytoplasm.app. A tag like v0.1.0 also publishes it as a release, with Pytoplasm.zip to download.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["claude/peaceful-pascal-08mnvq"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # macOS 27 with Xcode 27, on Apple silicon.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the app
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then export VERSION="${GITHUB_REF_NAME#v}"; fi
+          scripts/build.sh
+      - name: Zip it
+        # ditto keeps the signature and the symlinks intact.
+        run: ditto -c -k --keepParent build/Pytoplasm.app build/Pytoplasm.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pytoplasm
+          path: build/Pytoplasm.zip
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/Pytoplasm.zip --title "Pytoplasm ${GITHUB_REF_NAME#v}" --generate-notes

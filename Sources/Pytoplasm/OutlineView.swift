@@ -9,6 +9,8 @@ struct OutlineView: View {
     @State private var chosen: Cell.ID?
 
     private static let rowHeight: CGFloat = 26
+    /// Between the rows and the popover's edge.
+    private static let margin: CGFloat = 10
 
     var body: some View {
         let items = notebook.outline
@@ -25,7 +27,7 @@ struct OutlineView: View {
                     OutlineRow(item: item, indent: item.level - top, selected: chosen == item.id)
                         // A click goes at once: this is a list to jump from, not one to pick in.
                         .simultaneousGesture(TapGesture().onEnded { go(item.id) })
-                        .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 6))
+                        .listRowInsets(EdgeInsets(top: 0, leading: Self.margin, bottom: 0, trailing: Self.margin))
                         .listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
@@ -34,7 +36,10 @@ struct OutlineView: View {
                 .contextMenu(forSelectionType: Cell.ID.self) { _ in } primaryAction: { ids in
                     if let id = ids.first { go(id) }
                 }
-                .frame(height: min(CGFloat(items.count) * Self.rowHeight + 12, 420))
+                .frame(height: min(CGFloat(items.count) * Self.rowHeight + 4, 420 - 2 * Self.margin))
+                // Room between the rows and the popover's rounded edge, at the top and bottom as at the sides.
+                // Around the list, which takes no margin of its own at the top.
+                .padding(.vertical, Self.margin)
                 .onAppear { chosen = items.first { $0.id == notebook.selection }?.id }
             }
         }

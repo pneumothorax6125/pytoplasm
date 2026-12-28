@@ -26,10 +26,7 @@ struct TutorText: NSViewRepresentable {
 }
 
 /// The text, above the glass of the question's bubble.
-final class TutorTextBox: NSView, AccentFollowing {
-    /// Dark enough for the question's white text.
-    func accentChanged() { glass.tintColor = Theme.accentNS }
-
+final class TutorTextBox: NSView {
     let text = TutorTextView.make()
     let glass = NSGlassEffectView()
 
@@ -37,6 +34,7 @@ final class TutorTextBox: NSView, AccentFollowing {
 
     init() {
         super.init(frame: .zero)
+        // Dark enough for the question's white text.
         glass.tintColor = Theme.accentNS
         addSubview(glass)
         addSubview(text)

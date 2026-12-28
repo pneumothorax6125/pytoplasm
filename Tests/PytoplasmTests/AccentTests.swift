@@ -13,49 +13,43 @@ final class AccentTests: XCTestCase {
         return out
     }
 
-    func testTheAccentIsMintUnlessAnotherIsKept() {
+    /// Settings had a choice of colors, and told the system the nearest of its own. Both are forgotten, or menus
+    /// would stay in that color rather than the indigo the app is built with.
+    func testAnEarlierChoiceIsForgotten() {
         let name = "pytoplasm-accent-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
-        XCTAssertEqual(Accent.stored(defaults), .mint)
-        defaults.set("teal", forKey: Accent.key)
-        XCTAssertEqual(Accent.stored(defaults), .teal)
-        defaults.set("ultraviolet", forKey: Accent.key)
-        XCTAssertEqual(Accent.stored(defaults), .mint, "A name that is no color here")
+        defaults.set("teal", forKey: "Accent")
+        defaults.set(4, forKey: "AppleAccentColor")
+        Accent.forgetEarlierChoice(defaults)
+        XCTAssertNil(defaults.persistentDomain(forName: name)?["Accent"])
+        XCTAssertNil(defaults.persistentDomain(forName: name)?["AppleAccentColor"])
     }
 
-    func testTheSystemIsToldTheAccentForItsOwnDrawing() {
-        let name = "pytoplasm-accent-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+    func testWhatAppKitDrawsIsIndigo() {
+        UserDefaults.standard.set("blue", forKey: "Accent")
+        defer { UserDefaults.standard.removeObject(forKey: "Accent") }
 
-        Accent.tellTheSystem(.purple, defaults)
-        XCTAssertEqual(defaults.object(forKey: Accent.systemKey) as? Int, 5)
-        Accent.tellTheSystem(.graphite, defaults)
-        XCTAssertEqual(defaults.object(forKey: Accent.systemKey) as? Int, -1)
-        Accent.tellTheSystem(.teal, defaults)
-        XCTAssertEqual(defaults.object(forKey: Accent.systemKey) as? Int, 4, "The nearest the system has")
-        Accent.tellTheSystem(.mint, defaults)
-        XCTAssertNil(defaults.persistentDomain(forName: name)?[Accent.systemKey], "The color the app is built with again")
+        XCTAssertEqual(rgb(Theme.accentNS), rgb(.systemIndigo), "Whatever was kept")
+        XCTAssertEqual(rgb(Theme.accentNS, .darkAqua), rgb(.systemIndigo, .darkAqua))
+        XCTAssertEqual(rgb(Theme.selectionNS), Array(rgb(.systemIndigo).prefix(3)) + [71])
     }
 
-    func testWhatAppKitDrawsFollowsTheChoice() {
-        let before = UserDefaults.standard.string(forKey: Accent.key)
-        defer { UserDefaults.standard.set(before, forKey: Accent.key) }
-
-        UserDefaults.standard.removeObject(forKey: Accent.key)
-        XCTAssertEqual(rgb(Theme.accentNS), rgb(.systemMint))
-        XCTAssertEqual(rgb(Theme.selectionNS), Array(rgb(.systemMint).prefix(3)) + [71])
-        // The color the app is built with is the same mint, so menus match it.
-        XCTAssertEqual(rgb(.systemMint), [0x00, 0xC8, 0xB3, 255])
-        XCTAssertEqual(rgb(.systemMint, .darkAqua), [0x00, 0xDA, 0xC3, 255])
-
-        // The same color objects, asked again: they are kept by the text views.
-        UserDefaults.standard.set("blue", forKey: Accent.key)
-        XCTAssertEqual(rgb(Theme.accentNS), rgb(.systemBlue))
-        XCTAssertEqual(rgb(Theme.accentNS, .darkAqua), rgb(.systemBlue, .darkAqua))
-        XCTAssertEqual(Array(rgb(Theme.selectionNS).prefix(3)), Array(rgb(.systemBlue).prefix(3)))
+    /// The color the app is built with, which the system draws menus in, is the same indigo.
+    func testTheBuiltInAccentIsTheSameIndigo() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources/Assets.xcassets/AccentColor.colorset/Contents.json")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let colors = try XCTUnwrap(json["colors"] as? [[String: Any]])
+        func hex(_ entry: [String: Any]) throws -> [Int] {
+            let components = try XCTUnwrap((entry["color"] as? [String: Any])?["components"] as? [String: String])
+            return try ["red", "green", "blue"].map { try XCTUnwrap(Int(XCTUnwrap(components[$0]).dropFirst(2), radix: 16)) }
+        }
+        let light = try XCTUnwrap(colors.first { $0["appearances"] == nil })
+        let dark = try XCTUnwrap(colors.first { $0["appearances"] != nil })
+        XCTAssertEqual(try hex(light), Array(rgb(.systemIndigo).prefix(3)))
+        XCTAssertEqual(try hex(dark), Array(rgb(.systemIndigo, .darkAqua).prefix(3)))
     }
 
     @MainActor func testCodeTakesTheColorsOfTheChosenTheme() {
@@ -96,32 +90,6 @@ final class AccentTests: XCTestCase {
         UserDefaults.standard.set("one", forKey: SyntaxTheme.key)
     }
 
-    func testTheIconTakesTheAccentWhereItIsMint() throws {
-        // White, with a black bar and a mint one.
-        let icon = NSImage(size: NSSize(width: 30, height: 30), flipped: false) { rect in
-            NSColor.white.setFill(); rect.fill()
-            NSColor.black.setFill(); NSRect(x: 0, y: 0, width: 10, height: 30).fill()
-            NSColor(srgbRed: 0, green: 0xC8 / 255, blue: 0xB3 / 255, alpha: 1).setFill()
-            NSRect(x: 10, y: 0, width: 10, height: 30).fill()
-            return true
-        }
-        func pixel(_ image: NSImage, _ x: Int) throws -> [Int] {
-            let rep = try XCTUnwrap(image.representations.first as? NSBitmapImageRep)
-            let data = try XCTUnwrap(rep.bitmapData), at = (15 * rep.pixelsWide + x) * 4
-            return [Int(data[at]), Int(data[at + 1]), Int(data[at + 2])]
-        }
-
-        let blue = try XCTUnwrap(DockIcon.tinted(icon, to: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 1), pixels: 30))
-        XCTAssertEqual(try pixel(blue, 5), [0, 0, 0])
-        let bar = try pixel(blue, 15)
-        XCTAssertLessThan(bar[0], 10); XCTAssertLessThan(bar[1], 10); XCTAssertGreaterThan(bar[2], 240)
-        XCTAssertEqual(try pixel(blue, 25), [255, 255, 255])
-
-        let gray = try XCTUnwrap(DockIcon.tinted(icon, to: .systemGray, pixels: 30))
-        let dull = try pixel(gray, 15)
-        XCTAssertLessThan(dull.max()! - dull.min()!, 20, "Graphite has no color")
-    }
-
     /// Lines, fills and selection are stronger when the Mac is set to Increase Contrast.
     func testIncreaseContrastMakesLinesAndSelectionStronger() {
         let standard = Theme.Strength(.standard), increased = Theme.Strength(.increased)
@@ -129,11 +97,5 @@ final class AccentTests: XCTestCase {
         XCTAssertGreaterThan(increased.selectedFill, standard.selectedFill)
         XCTAssertGreaterThan(increased.selectedBorder, standard.selectedBorder)
         XCTAssertGreaterThan(increased.hoverFill, standard.hoverFill)
-    }
-
-    func testEveryChoiceHasANameAndItsOwnColor() {
-        XCTAssertEqual(Accent.Choice.mint.name, "Mint")
-        XCTAssertEqual(Accent.Choice.graphite.name, "Graphite")
-        XCTAssertEqual(Set(Accent.Choice.allCases.map { rgb($0.color) }).count, Accent.Choice.allCases.count)
     }
 }

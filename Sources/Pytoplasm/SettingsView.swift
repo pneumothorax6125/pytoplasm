@@ -93,14 +93,13 @@ private struct GeneralSettings: View {
                     Text("Dark").tag("dark")
                 }
                 .onChange(of: appearance) { Appearance.apply() }
-                LabeledContent("Accent color") { AccentSwatches() }
                 Picker("Notebook text size", selection: Binding(get: { state.zoom.stop }, set: { state.zoom.set($0) })) {
                     ForEach(Zoom.stops, id: \.self) { Text(Zoom.label($0)).tag($0) }
                 }
                 Toggle("Follow the Mac’s text size", isOn: $followsSystem)
                     .onChange(of: followsSystem) { SystemText.shared.refresh() }
             } footer: {
-                Text("Menus and these tabs take the accent color when Pytoplasm is next opened. The text size is also changed with Command-Plus and Command-Minus, or by pinching. The Mac’s own is under System Settings > Accessibility > Display.")
+                Text("The text size is also changed with Command-Plus and Command-Minus, or by pinching. The Mac’s own is under System Settings > Accessibility > Display.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -129,31 +128,6 @@ private struct GeneralSettings: View {
         panel.prompt = "Use This Folder"
         guard panel.runModal() == .OK, let url = panel.url, url.standardizedFileURL != state.root.standardizedFileURL else { return }
         state.use(folder: url)
-    }
-}
-
-/// A dot for each color, as System Settings has for the Mac's own accent.
-private struct AccentSwatches: View {
-    @Bindable private var accent = Accent.shared
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(Accent.Choice.allCases) { choice in
-                Button { accent.choice = choice } label: {
-                    Circle().fill(Color(nsColor: choice.color))
-                        .overlay { Circle().strokeBorder(.primary.opacity(0.15)) }
-                        .overlay { if accent.choice == choice { Circle().fill(.white).frame(width: 6, height: 6) } }
-                        .frame(width: 16, height: 16)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .help(choice.name)
-                .accessibilityLabel(choice.name)
-                .accessibilityAddTraits(accent.choice == choice ? .isSelected : [])
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Accent color")
     }
 }
 

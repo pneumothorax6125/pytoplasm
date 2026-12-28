@@ -38,16 +38,18 @@ enum Theme {
         }
     }
 
-    /// The color chosen in Settings: mint unless it was changed. The mint is also in Resources/Assets.xcassets,
-    /// for what the system draws itself, such as menus. See `Accent` for how those follow another choice.
-    static let accentNS = NSColor(name: nil) { Accent.color(in: $0) }
+    /// Indigo, which is also in Resources/Assets.xcassets for what the system draws itself, such as menus.
+    static let accentNS = NSColor.systemIndigo
     /// Behind selected text.
-    static let selectionNS = NSColor(name: nil) { Accent.color(in: $0, alpha: 0.28) }
+    static let selectionNS = NSColor(name: nil) { appearance in
+        var out = NSColor.systemIndigo
+        appearance.performAsCurrentDrawingAppearance { out = NSColor.systemIndigo.usingColorSpace(.sRGB) ?? out }
+        return out.withAlphaComponent(0.28)
+    }
     /// Behind found text.
     static let match = dynamic(0xFFEFA8, 0x5C4F14)
     static let currentMatch = dynamic(0xFFC044, 0xA65E00)
-    /// Read from the choice itself, so that a view showing it is drawn again when it changes.
-    @MainActor static var accent: Color { Color(nsColor: Accent.shared.choice.color) }
+    static let accent = Color(nsColor: accentNS)
     static let page = Color(nsColor: dynamic(0xFFFFFF, 0x1E1E1E))
     /// Behind the sheet in Page View.
     static let desk = Color(nsColor: dynamic(0xEBEBED, 0x121213))
@@ -136,7 +138,6 @@ enum Theme {
     /// What AppKit has drawn already is drawn again, as nothing tells it that a color it asked for is another now.
     @MainActor static func redraw() {
         func visit(_ view: NSView) {
-            (view as? AccentFollowing)?.accentChanged()
             view.needsDisplay = true
             view.subviews.forEach(visit)
         }

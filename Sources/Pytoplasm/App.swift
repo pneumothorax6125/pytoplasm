@@ -4,7 +4,6 @@ import SwiftUI
 final class NativeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Appearance.apply()
-        DockIcon.show(Accent.shared.choice)
         SystemText.shared.refresh()
         let library = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         let support = library?.appendingPathComponent("Pytoplasm", isDirectory: true)
@@ -48,7 +47,7 @@ struct NativeApp: App {
     private let state = AppState.shared
 
     /// Before anything is drawn: the system reads its accent once, as the app starts.
-    init() { Accent.tellTheSystem(Accent.stored()) }
+    init() { Accent.forgetEarlierChoice() }
 
     var body: some Scene {
         Window("Pytoplasm", id: "main") {

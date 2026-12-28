@@ -13,23 +13,30 @@ enum PythonDownload {
 
     /// The app needs Apple silicon, so this is the only build.
     static let archive = "uv-aarch64-apple-darwin.tar.gz"
-    static let source = URL(string: "https://github.com/astral-sh/uv/releases/latest/download/")!
+    /// The uv that is taken, and the SHA-256 of its archive. Kept here and not read from the release, where whoever could
+    /// change the archive could change its checksum too. For a newer uv, change both: the checksum is in the release's
+    /// `uv-aarch64-apple-darwin.tar.gz.sha256`.
+    static let uvVersion = "0.14.0"
+    static let checksum = "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1"
+    static let source = URL(string: "https://github.com/astral-sh/uv/releases/download/\(uvVersion)/")!
 
+    /// One for each version, so that a uv from before is not taken for this one.
     static var folder: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Pytoplasm", isDirectory: true).appendingPathComponent("uv", isDirectory: true)
+            .appendingPathComponent(uvVersion, isDirectory: true)
     }
 
-    /// uv, downloaded if it is not there yet.
-    static func tool() async -> Result<URL, Problem> {
+    /// uv, downloaded if it is not there yet. Tests give a folder and a download of their own.
+    static func tool(in folder: URL? = folder,
+                     fetch: (URL) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(from: $0) }) async -> Result<URL, Problem> {
         guard let folder else { return .failure(Problem(message: "There is no place to keep it.")) }
         let tool = folder.appendingPathComponent("uv")
         if FileManager.default.isExecutableFile(atPath: tool.path) { return .success(tool) }
         do {
-            let (data, response) = try await URLSession.shared.data(from: source.appendingPathComponent(archive))
+            let (data, response) = try await fetch(source.appendingPathComponent(archive))
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return .failure(Problem(message: "The download was refused.")) }
-            let (sum, sumResponse) = try await URLSession.shared.data(from: source.appendingPathComponent(archive + ".sha256"))
-            guard (sumResponse as? HTTPURLResponse)?.statusCode == 200, matches(data, checksum: String(decoding: sum, as: UTF8.self)) else {
+            guard matches(data, checksum: checksum) else {
                 return .failure(Problem(message: "The download arrived damaged."))
             }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -47,7 +54,7 @@ enum PythonDownload {
         }
     }
 
-    /// Whether the data has the SHA-256 that the release gives for it, as `<hex>  <file name>`.
+    /// Whether the data has this SHA-256, given in hex.
     static func matches(_ data: Data, checksum: String) -> Bool {
         guard let wanted = checksum.split(whereSeparator: \.isWhitespace).first?.lowercased(), wanted.count == 64 else { return false }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == wanted

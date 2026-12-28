@@ -6,32 +6,33 @@ A native Mac app for Jupyter notebooks, with a tutor built in.
 
 I'm trying to learn Python, SQL and the math behind machine learning and data science, mostly
 through online courses and lots of practice. All of it happens in Jupyter notebooks. Notebooks
-are great for learning, but the tools around them never felt right on a Mac. In the browser, the
-notebook is a web page pretending to be an app. Full IDEs go the other way: PyCharm buried the
-notebook under so many menus and panels that, as a beginner, I spent more time finding things
-than writing code.
+are great for learning, but the tools around them never felt right to me on a Mac. In the browser,
+the notebook is a web page, and it doesn't behave like a Mac app. Full IDEs have the opposite
+problem. In PyCharm the notebook sat under so many menus and panels that, as a beginner, I spent
+more time finding things than writing code.
 
-So I wanted a notebook app that feels like it belongs on the Mac: native, fast, quiet, with
-little on screen besides the work. And I wanted help without leaving it. Whenever I got stuck,
-had a question, or needed more practice on a part that didn't click right away, I'd switch to
-the terminal, open Claude Code, explain where I was, then copy the answer back into my notebook.
-It worked, but it pulled me out of the work every time.
+So I wanted a native Mac app for notebooks that is fast and shows little on screen besides the
+work. I also wanted help without leaving it. Whenever I got stuck or needed more practice on a
+part I didn't understand right away, I'd switch to the terminal, open Claude Code, explain where
+I was, then copy the answer back into my notebook. That worked, but each time I lost my place in
+what I was doing.
 
-Pytoplasm is what I built instead, and I use it every day as I keep learning. I made it for myself
-first. I'm sharing it in case it might be the notebook experience you were looking for too.
+So I built Pytoplasm, and I use it every day as I keep learning. I made it for myself first. I'm
+sharing it in case it is useful to someone else who learns the same way.
 
 ## What it does
 
-Pytoplasm opens your `.ipynb` files and runs them on real Jupyter kernels, but the notebook you see
-is native SwiftUI, with no web page underneath. Only outputs that are web pages themselves, like
-interactive charts, get a small web view of their own. Code cells have completion (off by
-default) and a debugger. Markdown renders with LaTeX math. Plots come out sharp, at the size they
-were meant to be. There are SQL cells, ipywidgets, find and replace, printing and export.
+Pytoplasm opens your `.ipynb` files and runs them on Jupyter kernels. The notebook you see is
+drawn with SwiftUI and has no web page underneath. Only outputs that
+are web pages themselves, like interactive charts, get a small web view of their own. Code cells
+have completion (off by default) and a debugger. Markdown renders with LaTeX math. Plots come out
+sharp, at the size they were meant to be. There are SQL cells, ipywidgets, find and replace,
+printing and export.
 
-It also looks out for the things that trip you up while learning. A cell whose code changed since
-it ran, or that ran before a cell above it, gets a small mark, because its output is no longer what
-the code gives. Under an error there is a button that asks the tutor to explain it, and an import
-of a well-known library that isn't installed offers to install it.
+A few things are there for learners. A cell whose code changed since it ran, or that ran before a
+cell above it, gets a small mark, because its output may not be what the code gives now. Under an
+error there is a button that asks the tutor to explain it. When an import fails because a
+well-known library isn't installed, a button offers to install it.
 
 ![A matplotlib stacked bar chart of study time per week, rendered below its code](docs/screenshots/plot.png)
 
@@ -39,10 +40,10 @@ of a well-known library that isn't installed offers to install it.
 
 ![SQL cells querying a study log, with the result shown as a table](docs/screenshots/sql.png)
 
-The tutor brings that terminal back-and-forth inside the app. It runs on the Claude Code already
-installed on your Mac, and it sees the notebook you're in. It answers your questions in a panel
-beside the notebook, and it can write cells for you or make whole practice notebooks on the topic
-you're struggling with.
+The tutor does inside the app what I used to do in the terminal. It runs on the Claude Code
+already installed on your Mac, and it sees the notebook you're in. It answers your questions in a
+panel beside the notebook, and it can write cells for you or make whole practice notebooks on the
+topic you're struggling with.
 
 ![Pytoplasm with the tutor beside a notebook, explaining the cause of a ValueError in the cell next to it](docs/screenshots/tutor.png)
 
@@ -82,7 +83,7 @@ scripts/build.sh --install  # also puts it in /Applications and opens it
 
 The build is signed ad hoc, which is enough to run it on your own Mac.
 
-To run the tests, use `swift test`. Many of them run real kernels, so they need the environment
+To run the tests, use `swift test`. Many of them start Jupyter kernels, so they need the environment
 above, with the libraries listed, at `~/notebooks/.venv`.
 
 ## Privacy

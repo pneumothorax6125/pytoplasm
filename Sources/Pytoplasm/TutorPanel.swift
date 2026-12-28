@@ -164,10 +164,20 @@ struct TutorPanel: View {
 
     private var header: some View {
         HStack(spacing: 2) {
-            Label("Tutor", systemImage: "eyeglasses").fontWeight(.semibold)
+            Label("Tutor", systemImage: "eyeglasses").fontWeight(.semibold).foregroundStyle(Theme.accent)
             Spacer(minLength: 8)
             if !tutor.exchanges.isEmpty {
-                PanelButton("New Conversation", "square.and.pencil") { tutor.restart() }
+                // A round button of clear glass, without the accent that a glass button style takes from the tint.
+                Button { tutor.restart() } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: Theme.size(12), weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: Theme.size(28), height: Theme.size(28))
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.clear.interactive(), in: .circle)
+                .help("New Conversation")
+                .accessibilityLabel("New Conversation")
             }
         }
         .padding(.leading, 16).padding([.trailing, .vertical], 9)

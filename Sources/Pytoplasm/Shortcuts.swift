@@ -14,8 +14,8 @@ enum CellActions {
 
 /// Menu keys chosen apart from the ones macOS gives every app.
 enum MenuKeys {
-    /// Not Option-Command-T, which is View > Show Toolbar.
-    static let tutor = KeyboardShortcut("t", modifiers: [.command, .control])
+    /// Command-T, which no menu here has for tabs or fonts. Not Option-Command-T, which is View > Show Toolbar.
+    static let tutor = KeyboardShortcut("t", modifiers: .command)
     /// Not Shift-Command-/, which is Help's search. Also left to commenting code where the slash needs Shift.
     static let keyboardShortcuts = KeyboardShortcut("/", modifiers: [.command, .option])
 }
@@ -83,7 +83,7 @@ struct ShortcutsView: View {
             ("⇧ ⌘ U", "Step out"),
         ]),
         Group(title: "View", rows: [
-            ("⌃ ⌘ T", "Show or hide the tutor"),
+            ("⌘ T", "Show or hide the tutor"),
             ("⇧ ⌘ A", "Ask the tutor about the cell"),
             ("⌥ ⌘ P", "Page view"),
             ("⌘ +  ⌘ −  ⌘ 0", "Zoom in, zoom out, actual size"),

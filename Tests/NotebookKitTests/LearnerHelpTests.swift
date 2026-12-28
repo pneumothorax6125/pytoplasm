@@ -39,6 +39,20 @@ final class LearnerHelpTests: XCTestCase {
         XCTAssertNil(found?.missingModule)
     }
 
+    /// Asked again about the same error, the tutor is not sent the same words: the first answer did not get there.
+    func testAskingAgainAboutTheSameErrorAsksForABiggerHint() throws {
+        let found = try XCTUnwrap(CellError(outputs: [error("NameError", "name 'practise' is not defined")]))
+        XCTAssertEqual(found.question(after: []), found.question)
+        XCTAssertEqual(found.question(after: ["What is a list?"]), found.question)
+        XCTAssertEqual(found.question(after: [found.question]), CellError.biggerHint)
+        // And again after that.
+        XCTAssertEqual(found.question(after: [found.question, CellError.biggerHint]), CellError.biggerHint)
+        // Something else was asked since, or the error is another one: from the start.
+        XCTAssertEqual(found.question(after: [found.question, "What is a list?"]), found.question)
+        let other = try XCTUnwrap(CellError(outputs: [error("TypeError", "unsupported operand")]))
+        XCTAssertEqual(other.question(after: [found.question, CellError.biggerHint]), other.question)
+    }
+
     func testStoppingTheCodeIsNoError() {
         XCTAssertNil(CellError(outputs: [error("KeyboardInterrupt", "")]))
         XCTAssertNil(CellError(outputs: []))

@@ -536,7 +536,26 @@ private struct SidebarIcon: View {
 
     var body: some View {
         if prominence == .increased { Image(systemName: symbol) }
-        else { Image(systemName: symbol).foregroundStyle(Theme.accent) }
+        else if let drawn = Self.drawn(symbol) {
+            // The symbol keeps its place and size, and the picture is laid over it.
+            Image(systemName: symbol).hidden().overlay { Image(nsImage: drawn).resizable().scaledToFit() }
+        } else { Image(systemName: symbol).foregroundStyle(Theme.accent) }
+    }
+
+    @MainActor private static var pictures: [String: NSImage] = [:]
+
+    /// The symbol as a picture in the accent. The sidebar's material blends a symbol's color toward the grey
+    /// behind it, so that it comes out paler than the accent elsewhere, but leaves a picture as it is.
+    @MainActor private static func drawn(_ symbol: String) -> NSImage? {
+        if let made = pictures[symbol] { return made }
+        let look = NSImage.SymbolConfiguration(pointSize: 48, weight: .regular).applying(.init(paletteColors: [Theme.accentNS]))
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(look) else { return nil }
+        let picture = NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            return true
+        }
+        pictures[symbol] = picture
+        return picture
     }
 }
 

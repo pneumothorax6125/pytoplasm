@@ -167,7 +167,9 @@ final class KeyTests: XCTestCase {
         }
         // Help > Keyboard Shortcuts says the tutor's key as it is now.
         let rows = ShortcutsView.groups.flatMap(\.rows)
-        XCTAssertEqual(rows.first { $0.what == "Show or hide the tutor" }?.keys, "⌃ ⌘ T")
+        XCTAssertEqual(rows.first { $0.what == "Show or hide the tutor" }?.keys, "⌘ T")
+        XCTAssertEqual(MenuKeys.tutor.key, "t")
+        XCTAssertEqual(MenuKeys.tutor.modifiers, .command)
     }
 }
 

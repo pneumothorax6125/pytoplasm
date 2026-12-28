@@ -27,7 +27,7 @@ struct CellHelp: View {
                         .disabled(installing)
                 }
                 button("Explain This Error", "eyeglasses", help: "Asks the tutor what the error means and where it comes from.") {
-                    ask(error.question)
+                    ask(error.question(after: notebook.tutor.exchanges.map(\.question)))
                 }
             }
         }
@@ -36,13 +36,10 @@ struct CellHelp: View {
 
     private func button(_ title: String, _ symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 12 * zoom)).foregroundStyle(.secondary)
-                .padding(.horizontal, 8 * zoom).padding(.vertical, 3 * zoom)
-                .background(Theme.fill, in: .capsule)
-                .contentShape(.capsule)
+            Label(title, systemImage: symbol).font(.system(size: 12 * zoom))
         }
-        .buttonStyle(.plain)
+        // As the app's other buttons that stand for the next step: prominent glass in the accent.
+        .buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Theme.accent).controlSize(.small)
         .help(help)
     }
 

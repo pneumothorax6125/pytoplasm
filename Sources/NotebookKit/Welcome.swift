@@ -80,7 +80,7 @@ public enum Welcome {
         ## 5. The tutor
 
         The tutor sees the notebook you are in. Select a cell and press **Shift-Command-A** to ask about it, or open \
-        its panel with **Control-Command-T** and ask anything.
+        its panel with **Command-T** and ask anything.
 
         When you want more practice on a topic, **File > New Practice Notebook…** writes exercises for you, with \
         checks that tell you when you have solved them. If a check does not pass, **Get a Hint** appears under it.

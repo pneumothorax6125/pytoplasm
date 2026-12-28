@@ -6,7 +6,7 @@ public enum Welcome {
     public static let name = "Welcome"
 
     /// Writes it into the notebooks folder, beside one of the same name if there is one.
-    public static func write(in root: URL) throws -> URL {
+    @MainActor public static func write(in root: URL) throws -> URL {
         try Notebook.createFile(in: root, name: name, numbered: { "\($0) \($1 + 1)" }, cells: cells)
     }
 

@@ -45,8 +45,8 @@ you're struggling with.
 
 Pytoplasm needs macOS 27 or later, on a Mac with Apple silicon.
 
-Download [Pytoplasm.zip](https://github.com/pneumothorax6125/pytoplasm/releases/latest/download/Pytoplasm.zip),
-unzip it and move Pytoplasm to your Applications folder. The app isn't notarized by Apple, so
+Download [Pytoplasm.dmg](https://github.com/pneumothorax6125/pytoplasm/releases/latest/download/Pytoplasm.dmg),
+open it and drag Pytoplasm to your Applications folder. The app isn't notarized by Apple, so
 macOS blocks it the first time you open it. To allow it, open System Settings, go to Privacy &
 Security, and click Open Anyway next to the message about Pytoplasm. You only do this once.
 

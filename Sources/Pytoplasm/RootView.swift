@@ -17,6 +17,8 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .failed(let message, let log):
                 FailureView(message: message, log: log) { state.start() }
+            case .setup:
+                SetupView(state: state)
             case .ready:
                 NavigationSplitView {
                     Sidebar(state: state)
@@ -103,6 +105,43 @@ struct RootView: View {
         var names = urls.prefix(8).map(Self.name).joined(separator: ", ")
         if urls.count > 8 { names += " and \(urls.count - 8) more" }
         return names + (busy ? ".\n\nCode that is running will be stopped." : ".\n\nYou can put them back from the Trash.")
+    }
+}
+
+/// The first start: one button makes what is missing, so that nobody needs the Terminal before the first cell.
+private struct SetupView: View {
+    let state: AppState
+    @Environment(\.openSettings) private var openSettings
+
+    private static func short(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Welcome to Pytoplasm", systemImage: "book.closed")
+        } description: {
+            VStack(spacing: 8) {
+                Text("Pytoplasm runs your notebooks with Python. It can set that up for you: a notebooks folder at \(Self.short(state.root)), and a Python of its own with the libraries a first notebook needs.")
+                if let step = state.setupStep {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(step)
+                    }
+                    .padding(.top, 6)
+                    Text("This downloads a few hundred megabytes and takes a few minutes.").font(.callout)
+                } else if let problem = state.setupProblem {
+                    Text(problem).foregroundStyle(.red).textSelection(.enabled).padding(.top, 6)
+                }
+            }
+            .frame(maxWidth: 460)
+        } actions: {
+            Button(state.setupProblem == nil ? "Set Up Python" : "Try Again") { state.setUp() }
+                .buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Theme.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(state.setupStep != nil)
+            // For someone who has an environment already, or wants the notebooks elsewhere.
+            Button("Choose in Settings…") { openSettings() }
+                .disabled(state.setupStep != nil)
+        }
     }
 }
 

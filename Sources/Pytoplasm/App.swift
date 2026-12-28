@@ -313,6 +313,9 @@ struct NotebookCommands: Commands {
             }
         }
         CommandGroup(replacing: .help) {
+            // A short tour to run, for a first day or a reminder.
+            Button("Welcome Notebook") { state.openWelcome() }
+                .disabled(state.phase != .ready)
             Button("Keyboard Shortcuts") { openWindow(id: ShortcutsView.windowID) }
                 .keyboardShortcut(MenuKeys.keyboardShortcuts)
         }

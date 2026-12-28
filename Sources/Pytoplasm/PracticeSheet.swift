@@ -11,6 +11,8 @@ struct PracticeSheet: View {
     @State private var problem: String?
     @State private var writing: Task<Void, Never>?
     @State private var cells = 0
+    /// Topics practiced before that are still open, or were not looked at for a while. Offered, never pressed on.
+    @State private var again: [String] = []
     @FocusState private var focused: Bool
 
     private var isBlank: Bool { request.allSatisfy(\.isWhitespace) }
@@ -24,6 +26,21 @@ struct PracticeSheet: View {
                 .onSubmit(write)
                 .padding(10)
                 .modifier(FieldWell(focused: focused))
+            if !again.isEmpty, writing == nil, isBlank {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Worth another go").font(.callout).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        ForEach(again, id: \.self) { topic in
+                            Button(topic) {
+                                request = topic
+                                focused = true
+                            }
+                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).lineLimit(1)
+                            .help("Practice \(topic) again")
+                        }
+                    }
+                }
+            }
             if let problem {
                 Text(problem).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
@@ -46,8 +63,16 @@ struct PracticeSheet: View {
         .padding(20)
         .frame(width: 440)
         .interactiveDismissDisabled(writing != nil)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            again = Self.again(in: root)
+        }
         .onDisappear { writing?.cancel() }
+    }
+
+    /// A few at most, the open ones first, so that it stays a suggestion and does not become a list of what went wrong.
+    static func again(in root: URL, now: Date = Date()) -> [String] {
+        PracticeRecord.load(in: root).topics(now: now).filter { $0.state != .fresh }.prefix(3).map(\.name)
     }
 
     private func write() {

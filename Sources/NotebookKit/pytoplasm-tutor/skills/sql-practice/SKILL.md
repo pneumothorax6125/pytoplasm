@@ -16,7 +16,7 @@ SQL cells run through JupySQL, on a SQLite database in memory that the app conne
    - a Markdown cell with the task and a hint at the clause it needs;
    - the student's cell, whose first line is `%%sql answer1 <<` (a new name for each exercise), holding `SELECT 'your query here'` to replace;
    - a Python cell: `check(answer1, [...])` with the exact rows expected, in order. Ask for an order in the task so the rows are certain. Write it with write_cell's `check`, giving the exercise's topic in a few plain words, such as "SQL joins".
-5. Last, the solutions under a Markdown cell with the heading `## Solutions` alone, fenced as `sql`.
+5. Last, the solutions under a Markdown cell with the heading `## Solutions` alone, fenced as `sql`. The app folds the section away until the student opens it. Give no hints beyond the clause in the notebook: the student asks the tutor for one.
 
 Make six exercises unless the student asks for another number.
 

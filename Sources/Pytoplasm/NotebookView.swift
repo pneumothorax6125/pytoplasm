@@ -692,6 +692,7 @@ private struct CellView: View {
             case .queued: parts.append("Waiting to run")
             case .none: parts.append(cell.executionCount.map { "Ran as number \($0)" } ?? "Not run")
             }
+            if let stale = CellGutter.Stale(cell) { parts.append(stale.name) }
         }
         if cell.isCollapsed, cell.heading != nil {
             let count = notebook.hiddenCount(under: cell)
@@ -795,6 +796,7 @@ private struct CellView: View {
         }
         .environment(\.cell, cell.id)
         if let input = cell.input { InputField(request: input) { notebook.answer(cell, $0) } }
+        if cell.run == .none, cell.failure != nil || cell.checkIsOpen { CellHelp(notebook: notebook, cell: cell) }
     }
 }
 
@@ -863,22 +865,51 @@ struct CellGutter: View {
             }
         case .queued: Image(systemName: "clock").font(.system(size: 11 * zoom)).foregroundStyle(.secondary).help("Waiting to run")
         case .none:
-            if cell.kind == .code, hovering {
-                Button(action: run) {
-                    Image(systemName: "play.fill").font(.system(size: 10 * zoom)).frame(width: 20 * zoom, height: 18 * zoom).contentShape(.circle)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Run this cell")
-            } else if cell.kind == .code {
+            if cell.kind == .code {
                 VStack(alignment: .trailing, spacing: 1) {
-                    Text(cell.executionCount.map { "\($0)" } ?? "")
-                        .font(Font(Theme.code(zoom * 11 / 13))).foregroundStyle(.secondary)
-                    if cell.executionCount != nil, let duration = cell.duration {
-                        Text(Self.time(duration))
-                            .font(.system(size: 9 * zoom).monospacedDigit()).foregroundStyle(.tertiary)
-                            .help(cell.started.map { "Ran \($0.formatted(date: .abbreviated, time: .standard)), for \(Self.time(duration))" } ?? "")
+                    if hovering {
+                        Button(action: run) {
+                            Image(systemName: "play.fill").font(.system(size: 10 * zoom)).frame(width: 20 * zoom, height: 18 * zoom).contentShape(.circle)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Run this cell")
+                    } else {
+                        Text(cell.executionCount.map { "\($0)" } ?? "")
+                            .font(Font(Theme.code(zoom * 11 / 13))).foregroundStyle(.secondary)
+                        if cell.executionCount != nil, let duration = cell.duration {
+                            Text(Self.time(duration))
+                                .font(.system(size: 9 * zoom).monospacedDigit()).foregroundStyle(.tertiary)
+                                .help(cell.started.map { "Ran \($0.formatted(date: .abbreviated, time: .standard)), for \(Self.time(duration))" } ?? "")
+                        }
+                    }
+                    // Stays under the pointer too, which is where its explanation is read.
+                    if let stale = Stale(cell) {
+                        Image(systemName: stale.symbol)
+                            .font(.system(size: 9 * zoom, weight: .semibold)).foregroundStyle(.orange)
+                            .frame(width: 20 * zoom, height: 12 * zoom).contentShape(.rect)
+                            .help(stale.help)
+                            .accessibilityLabel(stale.name)
                     }
                 }
+            }
+        }
+    }
+
+    /// Why a cell's output may not be what its code gives now: the trap of a notebook, where what Python knows
+    /// depends on what was run and when, not on what the page shows.
+    enum Stale {
+        case edited, order
+
+        @MainActor init?(_ cell: Cell) {
+            if cell.editedSinceRun { self = .edited } else if cell.ranBeforeAbove { self = .order } else { return nil }
+        }
+
+        var symbol: String { self == .edited ? "pencil" : "arrow.up.arrow.down" }
+        var name: String { self == .edited ? "Changed since it ran" : "Ran before a cell above it" }
+        var help: String {
+            switch self {
+            case .edited: "This code was changed after it ran. Its output, and what Python remembers, are from the code as it was. Run it again to bring them up to date."
+            case .order: "A cell above ran after this one. This output may be from what was there before. Run it again, or use Run > Run All Cells, to be sure."
             }
         }
     }

@@ -28,6 +28,11 @@ interactive charts, get a small web view of their own. Code cells have completio
 default) and a debugger. Markdown renders with LaTeX math. Plots come out sharp, at the size they
 were meant to be. There are SQL cells, ipywidgets, find and replace, printing and export.
 
+It also looks out for the things that trip you up while learning. A cell whose code changed since
+it ran, or that ran before a cell above it, gets a small mark, because its output is no longer what
+the code gives. Under an error there is a button that asks the tutor to explain it, and an import
+of a well-known library that isn't installed offers to install it.
+
 ![A matplotlib stacked bar chart of study time per week, rendered below its code](docs/screenshots/plot.png)
 
 ![Markdown with LaTeX math deriving the least-squares line, below the code that loads the study data](docs/screenshots/math.png)
@@ -50,10 +55,13 @@ open it and drag Pytoplasm to your Applications folder. The app isn't notarized 
 macOS blocks it the first time you open it. To allow it, open System Settings, go to Privacy &
 Security, and click Open Anyway next to the message about Pytoplasm. You only do this once.
 
-Pytoplasm runs your code with Jupyter, so it needs a Python environment with Jupyter installed. By
-default it shows the notebooks in `~/notebooks` and looks for Python in `~/notebooks/.venv`. You
-can choose other folders in Settings, which can also make the environment for you. Add the
-libraries your notebooks use, such as matplotlib for plots and JupySQL for SQL cells:
+Pytoplasm runs your code with Jupyter, so it needs a Python environment with Jupyter installed. The
+first time you open it, it offers to set that up for you: a notebooks folder at `~/notebooks` and a
+Python environment at `~/notebooks/.venv`, with Jupyter, numpy, pandas, matplotlib and JupySQL. If
+your Mac has no Python from Homebrew or python.org, it downloads one with
+[uv](https://github.com/astral-sh/uv). Then it opens a short welcome notebook to run.
+
+You can also make the environment yourself, or point Pytoplasm at other folders in Settings:
 
 ```sh
 python3 -m venv ~/notebooks/.venv

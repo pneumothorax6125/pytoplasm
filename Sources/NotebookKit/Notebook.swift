@@ -13,7 +13,7 @@ public final class Cell: Identifiable {
 
     public let id = UUID()
     public internal(set) var kind: Kind { didSet { updateHeading() } }
-    public internal(set) var source: String { didSet { updateHeading() } }
+    public internal(set) var source: String { didSet { updateHeading(); updateEdited() } }
     /// The level of the heading a Markdown cell begins with, from 1. Nil for all other cells.
     /// Kept apart from the source, so that what depends on it is not updated with every typed letter.
     public private(set) var heading: Int?
@@ -55,6 +55,48 @@ public final class Cell: Identifiable {
     public internal(set) var started: Date?
     public internal(set) var duration: TimeInterval?
     public internal(set) var run = RunState.none
+
+    /// The code as it last ran in the Python that runs now. Nil if it has not run there. Not kept in the file.
+    @ObservationIgnored private var ranSource: String?
+    /// Whether the code was changed since it ran, so that its output, and what Python knows, are of other code.
+    /// Kept apart from the source, like the heading, so that the mark is not updated with every typed letter.
+    public private(set) var editedSinceRun = false
+    /// Whether a cell above ran after this one did, so that this one's output may be of what was there before.
+    public internal(set) var ranBeforeAbove = false
+    /// Whether it ran in the Python that runs now.
+    var hasRun: Bool { ranSource != nil }
+
+    private func updateEdited() {
+        let edited = kind == .code && ranSource != nil && ranSource != source
+        if edited != editedSinceRun { editedSinceRun = edited }
+    }
+
+    /// It ran, as `code`. Typing while it ran counts as a change since.
+    func noteRan(_ code: String) {
+        ranSource = code
+        updateEdited()
+    }
+
+    /// The error its last run ended with, for the help offered under it. Nil while it runs.
+    public private(set) var failure: CellError?
+    /// Whether it is the check of a practice exercise that ran and did not pass yet, so that a hint is offered.
+    public private(set) var checkIsOpen = false
+
+    /// Read from the outputs once they are whole, not each time the cell is drawn.
+    func updateHelp() {
+        let saved: [JSON] = kind == .code ? outputs : []
+        let error = CellError(outputs: saved)
+        if error != failure { failure = error }
+        let open = practiceTopic != nil && !saved.isEmpty && PracticeRecord.outcome(saved).map { $0.solved < $0.of } == true
+        if open != checkIsOpen { checkIsOpen = open }
+    }
+
+    /// Python has started anew, and knows nothing of this cell.
+    func forgetRun() {
+        ranSource = nil
+        updateEdited()
+        if ranBeforeAbove { ranBeforeAbove = false }
+    }
     public internal(set) var input: InputRequest?
     /// The notebook's selection and editing, so that a cell's view watches nothing but its own cell.
     public internal(set) var isSelected = false
@@ -115,6 +157,7 @@ public final class Cell: Identifiable {
             isCollapsed = true
             collapseChanged = false
         }
+        updateHelp()
     }
 
     static func new(_ kind: Kind, source: String = "", withID: Bool) -> Cell {
@@ -218,6 +261,7 @@ public final class Cell: Identifiable {
         rendered = memo.rendered
         if memo.sourceAfter == source { source = memo.source }
         clearOnNext = false
+        updateHelp()
     }
 
     // MARK: Output
@@ -225,6 +269,8 @@ public final class Cell: Identifiable {
     func clearOutputs() {
         if !items.isEmpty { items = [] }
         clearOnNext = false
+        if failure != nil { failure = nil }
+        if checkIsOpen { checkIsOpen = false }
     }
 
     func apply(_ event: KernelClient.Event) {
@@ -666,11 +712,29 @@ public final class Notebook: Identifiable {
     @ObservationIgnored private var edits = 0
 
     private func touch() {
+        updateRunOrder()
         edits += 1
         if !dirty { dirty = true }
         autosave?.cancel()
         scheduleSave(after: 2)
     }
+
+    /// Marks the code cells that ran before a cell above them did, in the Python that runs now. Run from the top,
+    /// none is marked. Cheap enough for every change: it reads no text.
+    private func updateRunOrder() {
+        var latest = 0
+        for cell in cells where cell.kind == .code {
+            guard cell.hasRun, let count = cell.executionCount else {
+                if cell.ranBeforeAbove { cell.ranBeforeAbove = false }
+                continue
+            }
+            if cell.ranBeforeAbove != (count < latest) { cell.ranBeforeAbove = count < latest }
+            latest = max(latest, count)
+        }
+    }
+
+    /// Python stopped or started anew: nothing has run in it.
+    private func forgetRuns() { for cell in cells { cell.forgetRun() } }
 
     func tutorChanged() { touch() }
 
@@ -828,6 +892,7 @@ public final class Notebook: Identifiable {
         debugger.reset()
         status = "not started"
         for cell in cells where cell.kind == .code { cell.executionCount = nil }
+        forgetRuns()
         let before = starting
         old?.onStatus = nil
         stopping = Task {
@@ -980,6 +1045,8 @@ public final class Notebook: Identifiable {
     func add(_ kind: Cell.Kind, at index: Int, source: String) -> Cell {
         let cell = Cell.new(kind, source: source, withID: hasCellIDs)
         cell.rendered = kind == .markdown
+        // The solutions of a practice notebook wait folded away, to be opened on purpose and not scrolled into.
+        if cell.heading != nil, cell.headingTitle.lowercased() == "solutions" { cell.isCollapsed = true }
         cells.insert(cell, at: min(max(index, 0), cells.count))
         touch()
         return cell
@@ -1306,6 +1373,7 @@ public final class Notebook: Identifiable {
                 break
             }
             stopExpected = false
+            let code = cell.source
             let outcome = await kernel.execute(SQL.showingResult(cell.source)) { [weak self] event in
                 if case .update(let id, let output) = event {
                     self?.cells.forEach { $0.update(id, output) }
@@ -1315,7 +1383,14 @@ public final class Notebook: Identifiable {
                 self?.touchOutput()
             }
             cell.ended()
-            if outcome == .ok || outcome == .error { notePractice(cell) }
+            cell.updateHelp()
+            if outcome == .ok || outcome == .error {
+                cell.noteRan(code)
+                notePractice(cell)
+            } else if outcome == .aborted || outcome == .disconnected {
+                // Python is gone, or may be another one when it is back.
+                forgetRuns()
+            }
             if SQL.uses(cell.source) { sqlTables = await kernel.sqlTables() }
             cell.run = .none
             cell.input = nil
@@ -1390,6 +1465,7 @@ public final class Notebook: Identifiable {
         widgets.reset()
         debugger.reset()
         status = "not started"
+        forgetRuns()
         old?.onStatus = nil
         stopping = Task {
             await earlier?.value
@@ -1420,6 +1496,8 @@ public final class Notebook: Identifiable {
                 if state == "dead", status != "dead", !stopExpected, !isBusy {
                     problem = Self.couldNotStartAgain
                 }
+                // It starts anew, by itself or because it was asked to, and has forgotten everything.
+                if state == "dead" || state == "restarting" { forgetRuns() }
                 status = state
             }
             do {
@@ -1458,6 +1536,7 @@ public final class Notebook: Identifiable {
                 sqlTables = []
                 if debugging { await debugger.start() }
                 for cell in cells where cell.kind == .code && cell.run == .none { cell.executionCount = nil }
+                forgetRuns()
                 if thenRunAll { runAll() }
             } catch { problem = "Could not restart. \(error.localizedDescription)" }
         }

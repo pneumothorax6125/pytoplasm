@@ -17,7 +17,11 @@ struct FileNode: Identifiable, Hashable {
 final class AppState {
     static let shared = AppState()
 
-    enum Phase: Equatable { case loading, ready, failed(String, log: String) }
+    enum Phase: Equatable {
+        case loading, ready, failed(String, log: String)
+        /// There is no Python to run yet, or no notebooks folder: the first start.
+        case setup
+    }
 
     private(set) var phase = Phase.loading
     private(set) var files: [FileNode] = []
@@ -135,8 +139,66 @@ final class AppState {
         return URL(fileURLWithPath: (value as NSString).expandingTildeInPath)
     }
 
+    // MARK: The first start
+
+    /// Whether the app's own Jupyter cannot start for want of a Python environment or of the notebooks folder.
+    /// A server elsewhere brings its own Python.
+    private var needsSetup: Bool {
+        RemoteServer.address == nil && (!hasPython || !Self.isFolder(root))
+    }
+
+    /// What setting up is doing now, for the window to say. Nil when it is not running.
+    private(set) var setupStep: String?
+    /// Why setting up did not work.
+    private(set) var setupProblem: String?
+
+    /// Makes the notebooks folder and the Python environment, whichever is missing, then starts.
+    func setUp() {
+        guard setupStep == nil else { return }
+        setupProblem = nil
+        setupStep = "Getting ready…"
+        let root = root, venv = venv
+        Task {
+            var failed: String?
+            do { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) } catch {
+                failed = "Could not make the notebooks folder. \(error.localizedDescription)"
+            }
+            if failed == nil, !hasPython {
+                failed = await PythonEnvironment.create(at: venv) { [weak self] step in self?.setupStep = step }
+            }
+            setupStep = nil
+            setupProblem = failed
+            if failed == nil { start() }
+        }
+    }
+
+    static let welcomeKey = "WelcomeNotebookMade"
+
+    /// A notebooks folder without a single notebook gets the welcome notebook. Looked at once, at the first start:
+    /// someone who has notebooks, or who deleted this one, is not given it again.
+    private func makeWelcome() -> URL? {
+        guard !fixedRoot, !UserDefaults.standard.bool(forKey: Self.welcomeKey), Self.isFolder(root) else { return nil }
+        UserDefaults.standard.set(true, forKey: Self.welcomeKey)
+        guard !Welcome.hasNotebooks(root) else { return nil }
+        return try? Welcome.write(in: root)
+    }
+
+    /// Help > Welcome Notebook: a new copy of it, as the first may have been changed or deleted.
+    func openWelcome() {
+        do {
+            let url = try Welcome.write(in: root)
+            refreshNow()
+            selection = url
+        } catch { problem = "Could not make the welcome notebook. \(error.localizedDescription)" }
+    }
+
     func start() {
         guard server == nil else { return }
+        guard !needsSetup else {
+            phase = .setup
+            return
+        }
+        let welcome = makeWelcome()
         // The tutor writes into other notebooks through the app when they are open.
         Tutor.opened = { [weak self] in self?.opened($0) }
         phase = .loading
@@ -159,6 +221,7 @@ final class AppState {
                 phase = .ready
                 // One opened from the Finder before there was a server.
                 if selection != nil { openSelection() }
+                if selection == nil, let welcome { selection = welcome }
                 if selection == nil, let last = UserDefaults.standard.url(forKey: "LastNotebook"),
                    FileManager.default.fileExists(atPath: last.path) {
                     selection = last

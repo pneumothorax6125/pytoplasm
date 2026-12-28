@@ -206,7 +206,7 @@ private struct PythonSettings: View {
             } header: {
                 Text("Python on This Mac")
             } footer: {
-                Text("A folder made by python3 -m venv, with Jupyter in it. Creating one downloads Jupyter, which takes a minute.")
+                Text("A folder made by python3 -m venv, with Jupyter in it. Creating one downloads Jupyter and a few libraries, and Python itself if the Mac has none. It takes a few minutes.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -245,23 +245,62 @@ private struct PythonSettings: View {
 }
 
 enum PythonEnvironment {
-    /// The Mac's own Python, or Homebrew's, to make an environment from.
-    static var system: URL? {
-        ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"].map { URL(fileURLWithPath: $0) }
+    /// A Python that someone installed on this Mac, from Homebrew or python.org, to make an environment from.
+    static var installed: URL? {
+        ["/opt/homebrew/bin/python3", "/usr/local/bin/python3"].map { URL(fileURLWithPath: $0) }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// Makes an environment with what Pytoplasm needs to run code. Returns what went wrong, or nil.
-    static func create(at place: URL) async -> String? {
-        guard let system else { return "No Python was found on this Mac. Install it from python.org, then try again." }
+    /// The Mac's own Python, which is only real with Apple's developer tools. Without them /usr/bin/python3 is a
+    /// stand-in that asks to install them, so it is not run to find out.
+    static var apple: URL? {
+        let tools = ["/Library/Developer/CommandLineTools/usr/bin/python3", "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"]
+        return tools.contains { FileManager.default.isExecutableFile(atPath: $0) } ? URL(fileURLWithPath: "/usr/bin/python3") : nil
+    }
+
+    /// What a new environment gets: Jupyter to run code, and what the first notebooks of someone learning import.
+    static let starters = ["jupyter-server", "ipykernel", "numpy", "pandas", "matplotlib", "jupysql"]
+
+    /// Makes an environment with what Pytoplasm needs to run code, saying what it is doing meanwhile.
+    /// With no Python on the Mac, it downloads one. Returns what went wrong, or nil. Nothing stays behind if it fails.
+    static func create(at place: URL, progress: @escaping @MainActor @Sendable (String) -> Void = { _ in }) async -> String? {
         guard !FileManager.default.fileExists(atPath: place.path) else { return "There is already something at \(place.path)." }
-        guard let made = await PythonTool.run(system, ["-m", "venv", place.path]) else { return "Python could not be started." }
-        guard made.status == 0 else { return "Could not make the environment. \(last(made.errors))" }
-        let python = place.appendingPathComponent("bin/python")
-        guard let installed = await PythonTool.run(python, ["-m", "pip", "install", "--disable-pip-version-check", "jupyter-server", "ipykernel"]) else {
-            return "Python could not be started."
+        try? FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let failed = await makeEnvironment(at: place, progress: progress) {
+            try? FileManager.default.removeItem(at: place)
+            return failed
         }
-        return installed.status == 0 ? nil : "Could not install Jupyter. \(last(installed.errors))"
+        await progress("Installing Jupyter and the first libraries…")
+        let python = place.appendingPathComponent("bin/python")
+        let result = await PythonTool.run(python, ["-m", "pip", "install", "--disable-pip-version-check"] + starters)
+        if let result, result.status == 0 { return nil }
+        try? FileManager.default.removeItem(at: place)
+        return result.map { "Could not install Jupyter. \(last($0.errors))" } ?? "Python could not be started."
+    }
+
+    /// The bare environment: from a Python that is installed, or else from one that is downloaded for it.
+    private static func makeEnvironment(at place: URL, progress: @MainActor @Sendable (String) -> Void) async -> String? {
+        if let python = installed {
+            await progress("Making a Python environment…")
+            guard let made = await PythonTool.run(python, ["-m", "venv", place.path]) else { return "Python could not be started." }
+            return made.status == 0 ? nil : "Could not make the environment. \(last(made.errors))"
+        }
+        await progress("Downloading Python…")
+        switch await PythonDownload.tool() {
+        case .success(let uv):
+            // Only a Python of its own: looking for others would run the Mac's stand-in. With pip, which adds packages later.
+            let made = await PythonTool.run(uv, ["venv", "--seed", "--python-preference", "only-managed", "--python", PythonDownload.version, place.path])
+            guard let made else { return "The downloaded tool could not be started." }
+            return made.status == 0 ? nil : "Could not download Python. \(last(made.errors))"
+        case .failure(let problem):
+            // Without the internet, the Mac's own will do if it is there.
+            guard let python = apple else {
+                return "Could not download Python. \(problem.message) Check the internet connection and try again, or install Python from python.org."
+            }
+            await progress("Making a Python environment…")
+            guard let made = await PythonTool.run(python, ["-m", "venv", place.path]) else { return "Python could not be started." }
+            return made.status == 0 ? nil : "Could not make the environment. \(last(made.errors))"
+        }
     }
 
     static func last(_ errors: String) -> String {

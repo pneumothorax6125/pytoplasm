@@ -353,7 +353,7 @@ final class ClaudeTests: XCTestCase {
         let plugin = Briefs.plugin
         let manifest = try JSON.parse(Data(contentsOf: plugin.appendingPathComponent(".claude-plugin/plugin.json")))
         XCTAssertEqual(manifest["name"]?.string, "pytoplasm-tutor")
-        for name in ["math-practice", "code-practice", "sql-practice", "explain-concept", "learner-profile"] {
+        for name in ["math-practice", "code-practice", "sql-practice", "explain-concept", "learner-profile", "give-hint"] {
             let text = try String(contentsOf: plugin.appendingPathComponent("skills/\(name)/SKILL.md"), encoding: .utf8)
             XCTAssertTrue(text.hasPrefix("---\nname: \(name)\ndescription: Use when "), name)
             XCTAssertTrue(text.contains("\n---\n\n# "), name)

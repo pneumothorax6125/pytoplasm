@@ -38,14 +38,11 @@ enum Theme {
         }
     }
 
-    /// Indigo, which is also in Resources/Assets.xcassets for what the system draws itself, such as menus.
-    static let accentNS = NSColor.systemIndigo
+    /// #5A80F0 in light and in dark, which is also in Resources/Assets.xcassets for what the system draws
+    /// itself, such as menus.
+    static let accentNS = NSColor(srgbRed: 0x5A / 255, green: 0x80 / 255, blue: 0xF0 / 255, alpha: 1)
     /// Behind selected text.
-    static let selectionNS = NSColor(name: nil) { appearance in
-        var out = NSColor.systemIndigo
-        appearance.performAsCurrentDrawingAppearance { out = NSColor.systemIndigo.usingColorSpace(.sRGB) ?? out }
-        return out.withAlphaComponent(0.28)
-    }
+    static let selectionNS = accentNS.withAlphaComponent(0.28)
     /// Behind found text.
     static let match = dynamic(0xFFEFA8, 0x5C4F14)
     static let currentMatch = dynamic(0xFFC044, 0xA65E00)

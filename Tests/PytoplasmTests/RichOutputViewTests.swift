@@ -323,7 +323,7 @@ final class HTMLPagesTests: XCTestCase {
         window.isReleasedWhenClosed = false
         let defaults = UserDefaults(suiteName: folder.lastPathComponent)!
         window.contentView = NSHostingView(rootView: NotebookView(notebook: notebook, zoom: Zoom(defaults: defaults)).defaultAppStorage(defaults))
-        try await settle()
+        try await settlePages()
         return notebook
     }
 
@@ -333,6 +333,21 @@ final class HTMLPagesTests: XCTestCase {
             window.contentView?.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    /// Until every page that is made has loaded, and none is added or changes its place for half a second. Loading takes
+    /// far longer on a busy Mac, so no fixed time will do.
+    private func settlePages() async throws {
+        let end = ContinuousClock.now + .seconds(60)
+        var places: [NSRect] = [], since = ContinuousClock.now
+        while ContinuousClock.now < end {
+            try await settle(0.1)
+            let now = pages.map { $0.convert($0.bounds, to: nil) }
+            let loaded = try await shown().count == now.count
+            if now.isEmpty || !loaded || now != places { places = now; since = .now }
+            else if ContinuousClock.now - since > .milliseconds(500) { return }
+        }
+        XCTFail("the pages did not settle")
     }
 
     private func find<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
@@ -371,11 +386,35 @@ final class HTMLPagesTests: XCTestCase {
         let clip = try scroll.contentView
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 25 * 250))
         try scroll.reflectScrolledClipView(clip)
-        try await settle()
+        try await settlePages()
         let later = try await shown()
         XCTAssertTrue(later.contains(25), "\(later.sorted())")
         XCTAssertTrue(later.isSuperset(of: first), "\(later.sorted())")
         XCTAssertLessThan(later.count, 40, "\(later.sorted())")
+    }
+
+    /// A page made when the notebook opened, which takes its height only after a jump past it, as a slow one does,
+    /// does not move what was jumped to.
+    func testAPageThatGrowsAboveTheScreenDoesNotMoveIt() async throws {
+        let notebook = try await open()
+        var top: WKWebView?
+        for page in pages where try await page.evaluateJavaScript("document.body.innerText") as? String == "Output 0" { top = page }
+        let first = try XCTUnwrap(top)
+        let before = first.frame.height
+        notebook.finder.open()
+        notebook.finder.query = "mark_35_"
+        try await settlePages()
+        let editor = try XCTUnwrap(find(CellTextView.self, in: window.contentView!).first { $0.string.contains("mark_35_") })
+        let found = editor.convert(editor.bounds, to: nil)
+        XCTAssertTrue(try visible().contains(found), "\(found)")
+
+        // As the page's own script tells it. That one waits for the page to be drawn, which this window never does.
+        _ = try await first.evaluateJavaScript("window.webkit.messageHandlers.size.postMessage(460); 0")
+        let end = ContinuousClock.now + .seconds(10)
+        while first.frame.height < before + 100, ContinuousClock.now < end { try await settle(0.1) }
+        XCTAssertEqual(first.frame.height, before + 200, accuracy: 2, "the page took its new height")
+        try await settle(0.5)
+        XCTAssertEqual(editor.convert(editor.bounds, to: nil).minY, found.minY, accuracy: 2)
     }
 
     /// Text found far down, past many pages, and then back up, comes into view where it did when all pages were made
@@ -386,10 +425,17 @@ final class HTMLPagesTests: XCTestCase {
         // Down, then up: each in the middle of the window, as with every page made at open.
         for number in [35, 12] {
             notebook.finder.query = "mark_\(number)_"
-            try await settle(0.3)
-            let editor = try XCTUnwrap(find(CellTextView.self, in: window.contentView!).first { $0.string.contains("mark_\(number)_") })
+            // As soon as it is in the middle, while the pages near it are still to come.
+            var match: CellTextView?
+            let end = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < end {
+                try await settle(0.05)
+                match = find(CellTextView.self, in: window.contentView!).first { $0.string.contains("mark_\(number)_") }
+                if let match, abs(match.convert(match.bounds, to: nil).midY - (try visible()).midY) < 6 { break }
+            }
+            let editor = try XCTUnwrap(match)
             let found = editor.convert(editor.bounds, to: nil)
-            try await settle()
+            try await settlePages()
             let after = editor.convert(editor.bounds, to: nil)
             let screen = try visible()
             XCTAssertEqual(after.minY, found.minY, accuracy: 2, "cell \(number) moved after it was found")

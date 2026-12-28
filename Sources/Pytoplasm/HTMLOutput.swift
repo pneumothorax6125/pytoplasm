@@ -193,11 +193,14 @@ final class OutputWebView: WKWebView {
     var keepsPlace = false
 
     func keepingPlace(_ change: () -> Void) {
-        guard keepsPlace, let window, let scroll = enclosingScrollView else { return change() }
+        guard let window, let scroll = enclosingScrollView else { return change() }
         let clip = scroll.contentView
         var screen = clip.bounds
         screen.origin.y += scroll.contentInsets.top
         func place(_ view: NSView) -> NSRect { clip.convert(view.bounds, from: view) }
+        // One made at open also keeps the place once it is wholly above the screen: it can still be loading when one
+        // jumps past it. On screen it does not, so that a notebook that opens stays at its top.
+        guard keepsPlace || place(self).maxY <= screen.minY else { return change() }
         let selected = SelectedCellMark.marks.allObjects.first { $0.window === window && $0.enclosingScrollView === scroll && place($0).intersects(screen) }
         guard place(self).minY < (selected.map { place($0).minY } ?? screen.minY) else { return change() }
         // The selected cell stays where it is on screen, or else what comes after this page.

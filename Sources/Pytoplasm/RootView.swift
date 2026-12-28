@@ -117,16 +117,18 @@ private struct SetupView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Welcome to Pytoplasm", systemImage: "book.closed")
+            // The book in the accent, as the notebooks in the sidebar: without it the screen is all grey while
+            // the button is off during the setup.
+            Label { Text("Welcome to Pytoplasm") } icon: {
+                Image(systemName: "book.closed").foregroundStyle(Theme.accent)
+            }
         } description: {
             VStack(spacing: 8) {
                 Text("Pytoplasm runs your notebooks with Python. It can set that up for you: a notebooks folder at \(Self.short(state.root)), and a Python of its own with the libraries a first notebook needs.")
                 if let step = state.setupStep {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(step)
-                    }
-                    .padding(.top, 6)
+                    Text(step).padding(.top, 6)
+                    // A bar in the accent that keeps moving. It shows no amount: the installer gives none.
+                    ProgressView().progressViewStyle(.linear).tint(Theme.accent).frame(width: 240)
                     Text("This downloads a few hundred megabytes and takes a few minutes.").font(.callout)
                 } else if let problem = state.setupProblem {
                     Text(problem).foregroundStyle(.red).textSelection(.enabled).padding(.top, 6)

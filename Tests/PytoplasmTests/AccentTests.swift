@@ -14,7 +14,7 @@ final class AccentTests: XCTestCase {
     }
 
     /// Settings had a choice of colors, and told the system the nearest of its own. Both are forgotten, or menus
-    /// would stay in that color rather than the indigo the app is built with.
+    /// would stay in that color rather than the one the app is built with.
     func testAnEarlierChoiceIsForgotten() {
         let name = "pytoplasm-accent-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -27,17 +27,21 @@ final class AccentTests: XCTestCase {
         XCTAssertNil(defaults.persistentDomain(forName: name)?["AppleAccentColor"])
     }
 
-    func testWhatAppKitDrawsIsIndigo() {
+    /// #5A80F0, in light and in dark.
+    private let accent = [0x5A, 0x80, 0xF0]
+
+    func testWhatAppKitDrawsIsTheAccent() {
         UserDefaults.standard.set("blue", forKey: "Accent")
         defer { UserDefaults.standard.removeObject(forKey: "Accent") }
 
-        XCTAssertEqual(rgb(Theme.accentNS), rgb(.systemIndigo), "Whatever was kept")
-        XCTAssertEqual(rgb(Theme.accentNS, .darkAqua), rgb(.systemIndigo, .darkAqua))
-        XCTAssertEqual(rgb(Theme.selectionNS), Array(rgb(.systemIndigo).prefix(3)) + [71])
+        XCTAssertEqual(rgb(Theme.accentNS), accent + [255], "Whatever was kept")
+        XCTAssertEqual(rgb(Theme.accentNS, .darkAqua), accent + [255])
+        XCTAssertEqual(rgb(Theme.selectionNS), accent + [71])
+        XCTAssertEqual(rgb(Theme.selectionNS, .darkAqua), accent + [71])
     }
 
-    /// The color the app is built with, which the system draws menus in, is the same indigo.
-    func testTheBuiltInAccentIsTheSameIndigo() throws {
+    /// The color the app is built with, which the system draws menus in, is the same one.
+    func testTheBuiltInAccentIsTheSame() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Resources/Assets.xcassets/AccentColor.colorset/Contents.json")
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
@@ -48,8 +52,15 @@ final class AccentTests: XCTestCase {
         }
         let light = try XCTUnwrap(colors.first { $0["appearances"] == nil })
         let dark = try XCTUnwrap(colors.first { $0["appearances"] != nil })
-        XCTAssertEqual(try hex(light), Array(rgb(.systemIndigo).prefix(3)))
-        XCTAssertEqual(try hex(dark), Array(rgb(.systemIndigo, .darkAqua).prefix(3)))
+        XCTAssertEqual(try hex(light), accent)
+        XCTAssertEqual(try hex(dark), accent)
+    }
+
+    /// The cursor in the app's icon ends in the same color.
+    func testTheIconsCursorIsTheAccent() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources/AppIcon.icon/Assets/3-cursor.svg")
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("stop-color=\"#5A80F0\""))
     }
 
     @MainActor func testCodeTakesTheColorsOfTheChosenTheme() {

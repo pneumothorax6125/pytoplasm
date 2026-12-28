@@ -32,7 +32,7 @@ struct HTMLOutput: View {
         }
         .frame(height: max(1, height ?? room))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: Bool.self, of: Self.near) { near in
+        .onGeometryChange(for: Bool.self, of: { Self.near($0) }) { near in
             if near, made != true { late = made == false; made = true } else if made == nil { made = false }
         }
     }
@@ -45,7 +45,7 @@ struct HTMLOutput: View {
     }
 
     /// Within two screens of what the scroll view shows. Outside of one, always.
-    private static func near(_ proxy: GeometryProxy) -> Bool {
+    private nonisolated static func near(_ proxy: GeometryProxy) -> Bool {
         guard let screen = proxy.bounds(of: .scrollView), screen.height > 0 else { return true }
         let frame = proxy.frame(in: .scrollView)
         return frame.maxY > screen.minY - 2 * screen.height && frame.minY < screen.maxY + 2 * screen.height

@@ -32,6 +32,15 @@ final class AutoCloseTests: XCTestCase {
         XCTAssertEqual(type("("  , python: false), "(|")
     }
 
+    /// Swift takes a carriage return and a line break next to each other as one character, which a line break alone is not.
+    func testClosesAtTheEndOfALineWithMoreBelow() {
+        XCTAssertEqual(type("[", into: "biggest_orders = |\n\n# your code here"), "biggest_orders = [|]\n\n# your code here")
+        XCTAssertEqual(type("\"", into: "x = |\ny"), "x = \"|\"\ny")
+        for next in ["\n", "\r", "\r\n", "\t", " ", ")", "]", "}", ":", ";", ",", ">"] {
+            XCTAssertEqual(type("(", into: "f|" + next), "f(|)" + next, next.debugDescription)
+        }
+    }
+
     func testQuotes() {
         XCTAssertEqual(type("\"a\""), "\"a\"|")
         XCTAssertEqual(type("f'x'"), "f'x'|")

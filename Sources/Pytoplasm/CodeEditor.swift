@@ -765,6 +765,8 @@ final class CellTextView: NSTextView {
 
     private static let brackets = ["(": ")", "[": "]", "{": "}"]
     private static let quotes: Set<String> = ["\"", "'"]
+    /// Each on its own: in one string, "\r\n" is a single character, and a line break alone is not found in it.
+    private static let closesBefore: Set<String> = [" ", "\t", "\r", "\n", ")", "]", "}", ":", ";", ",", ">"]
     /// Where closing characters were put in. Typing one of them there moves past it.
     private var closers: Set<Int> = []
 
@@ -813,7 +815,7 @@ final class CellTextView: NSTextView {
             setSelectedRange(NSRange(location: cursor + 1, length: 0))
             return true
         }
-        guard let closer, next.map({ " \t\r\n)]}:;,>".contains($0) }) ?? true else { return false }
+        guard let closer, next.map(Self.closesBefore.contains) ?? true else { return false }
         if key != closer {
             pair(key, closer, at: cursor)
             return true

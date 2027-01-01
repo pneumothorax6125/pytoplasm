@@ -118,6 +118,47 @@ extension CellTextView: NSLayoutManagerDelegate {
     }
 }
 
+/// On a line of 8 to 19 spaces, AppKit puts every space at the line's start with some fonts, such as Lilex and JetBrains Mono.
+/// The caret then stays there while Tab is pressed. Here they go where they belong.
+private final class CodeLayoutManager: NSLayoutManager {
+    private static let space = unichar(0x20), lineBreak = unichar(0x0A)
+
+    override func setLocation(_ location: NSPoint, forStartOfGlyphRange range: NSRange) {
+        var location = location
+        let text = textStorage?.mutableString, at = characterIndexForGlyph(at: range.location)
+        // A space or a line break after nothing but spaces never wraps. A word there can.
+        if let text, at < text.length, [Self.space, Self.lineBreak].contains(text.character(at: at)),
+           let width = widthOfSpaces(before: at), let padding = textContainers.first?.lineFragmentPadding {
+            location.x = max(location.x, padding + width)
+        }
+        super.setLocation(location, forStartOfGlyphRange: range)
+    }
+
+    /// The caret at the end of a line goes no further than what the line uses.
+    override func setLineFragmentRect(_ rect: NSRect, forGlyphRange range: NSRange, usedRect used: NSRect) {
+        var used = used
+        if let text = textStorage?.mutableString, range.length > 0 {
+            var end = NSMaxRange(characterRange(forGlyphRange: range, actualGlyphRange: nil))
+            if end > 0, text.character(at: end - 1) == Self.lineBreak { end -= 1 }
+            if let width = widthOfSpaces(before: end), let padding = textContainers.first?.lineFragmentPadding {
+                used.size.width = max(used.width, min(width + padding * 2, rect.width))
+            }
+        }
+        super.setLineFragmentRect(rect, forGlyphRange: range, usedRect: used)
+    }
+
+    /// Nil if anything else is before this on its line, or nothing is.
+    private func widthOfSpaces(before end: Int) -> CGFloat? {
+        guard let storage = textStorage else { return nil }
+        let text = storage.mutableString
+        var start = end
+        while start > 0, text.character(at: start - 1) == Self.space { start -= 1 }
+        guard start < end, start == 0 || text.character(at: start - 1) == Self.lineBreak,
+              let font = storage.attribute(.font, at: start, effectiveRange: nil) as? NSFont else { return nil }
+        return CGFloat(end - start) * font.advancement(forCGGlyph: cgGlyph(at: glyphIndexForCharacter(at: start))).width
+    }
+}
+
 final class CellTextView: NSTextView {
     weak var notebook: Notebook?
     weak var cell: Cell?
@@ -129,7 +170,7 @@ final class CellTextView: NSTextView {
     static func make() -> CellTextView {
         // TextKit 1, for synchronous layout when measuring the height.
         let storage = NSTextStorage()
-        let layout = NSLayoutManager()
+        let layout = CodeLayoutManager()
         let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
         storage.addLayoutManager(layout)
         layout.addTextContainer(container)

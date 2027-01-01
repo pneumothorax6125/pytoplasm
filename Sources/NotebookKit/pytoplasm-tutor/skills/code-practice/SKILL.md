@@ -13,7 +13,7 @@ description: Use when the student asks for Python programming practice - exercis
    - a Markdown cell with a clear task;
    - a code cell with starter code in which the student's part is missing;
    - a code cell with `assert` statements that check the student's work and print a short message when it passes. The checks must fail until the exercise is solved. Write it with write_cell's `check`, giving the exercise's topic in a few plain words.
-4. Last, the solutions under a Markdown cell with the heading `## Solutions` alone, in Markdown cells with fenced code marked `python`, so that running the notebook does not solve it. Printing starts a new page there, and the app folds the section away until the student opens it. Give no hints in the notebook: the student asks the tutor for one.
+4. No solutions in the notebook. Give no hints in the notebook either: the student asks the tutor for a hint or the solution.
 
 Make six exercises unless the student asks for another number.
 

@@ -129,6 +129,52 @@ final class TutorStreamTests: XCTestCase {
         XCTAssertFalse(box.text.needsDisplay, "drawn since")
     }
 
+    @Observable final class Growing {
+        var exchange = Tutor.Exchange(question: "so this is correct?", code: nil, asked: .now)
+        var waiting = true
+    }
+
+    /// Several pieces can come within one frame. SwiftUI then leaves out calls of `onChange`, often the last one.
+    /// It does so only while the app runs its own events, and not when the window is laid out after each piece.
+    func testTheEndIsShownWhenPiecesComeInOneFrame() throws {
+        Task { @MainActor in
+            do { try await growInOneFrame() } catch { XCTFail("\(error)") }
+            NSApplication.shared.stop(nil)
+            // It stops only after an event.
+            if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                              context: nil, subtype: 0, data1: 0, data2: 0) { NSApplication.shared.postEvent(event, atStart: true) }
+        }
+        NSApplication.shared.run()
+    }
+
+    private func growInOneFrame() async throws {
+        struct Host: View {
+            let growing: Growing
+            var body: some View { ExchangeView(exchange: growing.exchange, waiting: growing.waiting, activity: nil, retry: nil, undo: nil) }
+        }
+        let answer = "Yes, it works. That line does nothing, so you can delete the whole `else` block and the code behaves the same. Not a bug, just dead weight."
+        let pieces = answer.split(separator: " ").enumerated().map { ($0 == 0 ? "" : " ") + $1 }
+        var short: [String] = []
+        for round in 3..<13 {
+            let growing = Growing()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: Host(growing: growing).frame(width: 380, height: 520))
+            try await settle(window)
+            for (index, piece) in pieces.enumerated() {
+                // All before is shown by then, and the rest comes at once.
+                if index == pieces.count - 1 - round { try await Task.sleep(for: .milliseconds(300)) }
+                growing.exchange.answer += piece
+                if round % 2 == 0 { try await Task.sleep(for: .microseconds(500)) } else { await Task.yield() }
+            }
+            try await Task.sleep(for: .milliseconds(500))
+            let shown = all(window.contentView!, TutorTextBox.self).last?.text.string ?? ""
+            if !shown.hasSuffix("dead weight.\n") { short.append("\(round): …\(shown.suffix(20))") }
+            window.contentView = nil
+        }
+        XCTAssertEqual(short, [], "\(short.count) of 10 answers were not shown whole")
+    }
+
     func testStreamedAnswerIsShownWholeWithItsQuestionAtTheTop() async throws {
         let claude = Stream()
         let notebook = try Notebook(url: Notebook.createFile(in: folder), root: folder, server: nil, claude: ClaudeCode { _, _ in claude })

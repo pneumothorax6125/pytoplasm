@@ -5,7 +5,10 @@ import SwiftUI
 /// A question and its answer as one text, so that all of it can be selected at once.
 struct TutorText: NSViewRepresentable {
     let question: String
+    /// What is let out so far of what `arrived`.
     let answer: String
+    let arrived: String
+    let pacer: AnswerPacer
     // Passed as values so the view updates when they change.
     let zoom: CGFloat
     let family: String
@@ -15,6 +18,9 @@ struct TutorText: NSViewRepresentable {
     func updateNSView(_ view: TutorTextBox, context: Context) {
         view.text.show(question: question, answer: answer, zoom: zoom, family: family)
         view.needsLayout = true
+        // Here, not in `onChange`: SwiftUI leaves out calls of that when pieces come within one frame, and with the last
+        // one left out the end of the answer was never shown. A view is always updated with the newest.
+        pacer.follow(arrived)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: TutorTextBox, context: Context) -> CGSize? {

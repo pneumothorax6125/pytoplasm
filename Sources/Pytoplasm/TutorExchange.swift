@@ -68,10 +68,9 @@ struct ExchangeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let code = exchange.code { CodeSnippet(code: code, lines: 8) }
-            TutorText(question: exchange.question, answer: pacer.text, zoom: zoom, family: CodeFont.shared.family)
+            TutorText(question: exchange.question, answer: pacer.text, arrived: exchange.answer, pacer: pacer, zoom: zoom, family: CodeFont.shared.family)
                 // An answer that is there already, as from the file, is shown whole. One that arrives is let out evenly.
                 .onAppear { pacer.start(exchange.answer, streaming: waiting && !settled) }
-                .onChange(of: exchange.answer) { _, answer in pacer.follow(answer) }
                 .onChange(of: settled) { if settled { pacer.finish() } }
                 // Its box grows at once. Animated, as when the activity row goes, it would lag behind the text and cut it off.
                 .transaction { $0.animation = nil }
